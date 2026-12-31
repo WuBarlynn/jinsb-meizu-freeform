@@ -1,82 +1,18 @@
 {
   "id": "com.wubarlynn.meizu-freeform",
   "name": "魅族小窗全手势",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "author": "WuBarlynn",
   "section": "界面",
-  "description": "Flyme 3.0 风格自由小窗：左下 / 右下边角扇形呼出、普通窗 ⇄ 迷你窗 ⇄ 全屏、贴边挂起保声、窗外点击关闭（基于 jinsb 内置 MilkyWay 原生托管）。",
+  "description": "Flyme 3.0 风格自由小窗（自研轻量引擎）：边角扇形呼出、普通窗 / 迷你窗 / 全屏、拖动手柄、贴边挂起、窗外点击关闭；无需 MilkyWay。",
   "prefs": [
-    {
-      "key": "enabled",
-      "title": "启用魅族小窗",
-      "kind": "switch",
-      "default": true
-    },
-    {
-      "key": "cornerLeft",
-      "title": "左下角扇形呼出",
-      "kind": "switch",
-      "default": true
-    },
-    {
-      "key": "cornerRight",
-      "title": "右下角扇形呼出",
-      "kind": "switch",
-      "default": true
-    },
-    {
-      "key": "fanApps",
-      "title": "扇形快捷应用（最多 6 个 bundle id，逗号分隔）",
-      "kind": "text",
-      "default": "com.tencent.xin,com.tencent.mqq,com.netease.cloudmusic,com.ss.iphone.ugc.Aweme,com.xingin.xhs,com.taobao.taobao"
-    },
-    {
-      "key": "outsideTap",
-      "title": "点击小窗外",
-      "kind": "choice",
-      "default": "双击关闭",
-      "options": [
-        "双击关闭",
-        "单击关闭",
-        "不关闭"
-      ]
-    },
-    {
-      "key": "bubbleSize",
-      "title": "迷你窗默认尺寸",
-      "kind": "choice",
-      "default": "中",
-      "options": [
-        "小",
-        "中",
-        "大"
-      ]
-    },
-    {
-      "key": "downSwipeAction",
-      "title": "普通窗指示条下滑",
-      "kind": "choice",
-      "default": "全屏",
-      "options": [
-        "全屏",
-        "关闭小窗"
-      ]
-    },
-    {
-      "key": "bottomSwipe",
-      "title": "底部上滑到顶进迷你窗（实验，默认关）",
-      "kind": "switch",
-      "default": false
-    },
-    {
-      "key": "haptics",
-      "title": "触感反馈",
-      "kind": "switch",
-      "default": true
-    },
-    {
-      "kind": "note",
-      "title": "小窗托管使用 jinsb 内置的 MilkyWay（默认开启，请不要关闭；建议同时关闭 PullOverX 以免两个悬浮层冲突）。长按迷你窗可改尺寸 / 关闭；静音菜单受脚本权限限制暂未实现。"
-    }
+    { "key": "enabled", "title": "启用魅族小窗", "kind": "switch", "default": true },
+    { "key": "cornerLeft", "title": "左下角扇形呼出", "kind": "switch", "default": true },
+    { "key": "cornerRight", "title": "右下角扇形呼出", "kind": "switch", "default": true },
+    { "key": "fanApps", "title": "扇形快捷应用（最多 6 个 bundle id，逗号分隔）", "kind": "text", "default": "com.tencent.xin,com.tencent.mqq,com.netease.cloudmusic,com.ss.iphone.ugc.Aweme,com.xingin.xhs,com.taobao.taobao" },
+    { "key": "outsideTap", "title": "点击小窗外", "kind": "choice", "default": "单击关闭", "options": ["单击关闭", "双击关闭", "不关闭"] },
+    { "key": "bubbleSize", "title": "迷你窗默认尺寸", "kind": "choice", "default": "中", "options": ["小", "中", "大"] },
+    { "key": "haptics", "title": "触感反馈", "kind": "switch", "default": true },
+    { "kind": "note", "title": "2.0 自研小窗引擎（SpringBoard UIScenePresentationManager + 原生手势/动画），不再依赖 MilkyWay；建议把 jinsb 的 MilkyWay 开关关掉以减少干扰。普通窗下方有「拖动切换」手柄（上滑迷你 / 下滑全屏 / 点按菜单），迷你窗右上角有 ×，全屏顶部有「还原 / 迷你 / 关闭」。" }
   ]
 }

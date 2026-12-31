@@ -5,12 +5,12 @@
   {
    "id": "com.wubarlynn.meizu-freeform",
    "name": "魅族小窗全手势",
-   "version": "1.0.2",
+   "version": "2.0.0",
    "author": "WuBarlynn",
-   "description": "Flyme 3.0 风格自由小窗：左下 / 右下边角扇形呼出、普通窗 ⇄ 迷你窗 ⇄ 全屏、贴边挂起保声、窗外点击关闭（基于 jinsb 内置 MilkyWay 原生托管）。",
+   "description": "Flyme 3.0 风格自由小窗（自研轻量引擎）：边角扇形呼出、普通窗 / 迷你窗 / 全屏、拖动手柄、贴边挂起、窗外点击关闭；无需 MilkyWay。",
    "section": "界面",
-   "file": "packages/com.wubarlynn.meizu-freeform-1.0.2.json",
-   "sha256": "84de8eeb9bd29be8f32ef94bb2c86e9080b2afd567847467245eeebf3cb125b2",
+   "file": "packages/com.wubarlynn.meizu-freeform-2.0.0.json",
+   "sha256": "b775099e7ebcce6a5ae089b6534457699bdc629c3c1e0e51c0939935474b19f1",
    "icon": "icons/com.wubarlynn.meizu-freeform.png"
   }
  ],
