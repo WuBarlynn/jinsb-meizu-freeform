@@ -1275,7 +1275,7 @@ function hideMorePanel() {
 
 // ---------------- 扇形快捷菜单 ----------------
 function fanAppsList() {
-  var raw = String(P("fanApps", "com.tencent.xin,com.tencent.mqq,com.netease.cloudmusic,com.ss.iphone.ugc.Aweme,com.xingin.xhs,com.taobao.taobao"));
+  var raw = String(P("fanApps", "com.tencent.xin,com.tencent.mqq,com.netease.cloudmusic,com.ss.iphone.ugc.Aweme,com.xiaojukeji.didi,com.xingin.discover"));
   var parts = raw.split(/[,\s，;；]+/);
   var out = [], seen = {};
   for (var i = 0; i < parts.length; i++) {
