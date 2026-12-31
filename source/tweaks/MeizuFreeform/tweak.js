@@ -416,7 +416,7 @@ function ensureHost() {
   holder = h;
   var hb = hostBounds();
   safe("hostSetup", function () {
-    h.setWindowLevel_(1999);
+    h.setWindowLevel_(2001);
     h.setBackgroundColor_(clearColor());
     h.setHidden_(false);
     whenGone(h, "setHidden:", 1);
@@ -462,11 +462,12 @@ function ensureCornerHits() {
 function layoutCornerHits() {
   if (!holder || !cornerHits.length) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
-  var z = 104, inset = 38;
+  var zW = Math.min(Math.round(w * 0.34), 150);
+  var zH = Math.min(Math.round(h * 0.42), 220);
   for (var i = 0; i < cornerHits.length; i++) {
     var hitObj = cornerHits[i];
-    var fx = hitObj.side === "L" ? 0 : w - z;
-    setFrameSafe(hitObj.view, [fx, h - z - inset, z, z]);
+    var fx = hitObj.side === "L" ? 0 : w - zW;
+    setFrameSafe(hitObj.view, [fx, h - zH, zW, zH]);
   }
 }
 function refreshCornerVisibility() {
@@ -864,7 +865,11 @@ function setMode(win, mode, animate, done, fromRect) {
     win.frame = [win.miniPos[0], dfy, dmw, dmh];
     win.mode = "docked";
     hideChrome(win);
-    safe("dockHide", function () { win.box.setHidden_(true); });
+    safe("dockOffscreen", function () {
+      win.box.setTransform_([1, 0, 0, 1, 0, 0]);
+      win.box.setHidden_(false);
+      win.box.setFrame_([-3000, -3000, dmw, dmh]);
+    });
     showEar(win);
     updateOutside();
     orderOverlays();
@@ -872,7 +877,9 @@ function setMode(win, mode, animate, done, fromRect) {
   }
   if (oldMode === "docked") {
     if (win.earView) setHidden(win.earView, true);
-    rebuildPresentation(win);
+    setSceneForeground(win.scene, true);
+    if (win.presenter) safe("restoreAct", function () { win.presenter.activate(); });
+    if (win.pview) safe("restorePView", function () { win.pview.setHidden_(false); });
     safe("boxShow", function () { win.box.setHidden_(false); });
   }
   if (mode === "mini") {
@@ -932,11 +939,23 @@ function setSceneForeground(scene, value) {
 function launchAppFull(bundle) {
   var ok = false;
   try {
-    var app = C("UIApplication").sharedApplication();
-    if (app.respondsToSelector_("launchApplicationWithIdentifier:suspended:")) {
-      ok = !!app.launchApplicationWithIdentifier_suspended_(bundle, false);
+    var svc = C("FBSOpenApplicationService");
+    var O = C("FBSOpenApplicationOptions");
+    var svcObj = svc ? svc.serviceWithDefaultShellEndpoint() : null;
+    var opts = (O && O.respondsToSelector_("optionsWithDictionary:")) ? O.optionsWithDictionary_({}) : null;
+    if (svcObj && opts && svcObj.respondsToSelector_("openApplication:withOptions:completion:")) {
+      svcObj.call("openApplication:withOptions:completion:", bundle, opts, null);
+      ok = true;
     }
-  } catch (e) { noteErr("launchFull", e); }
+  } catch (e) { noteErr("launchFBS", e); }
+  if (!ok) {
+    try {
+      var app = C("UIApplication").sharedApplication();
+      if (app.respondsToSelector_("launchApplicationWithIdentifier:suspended:")) {
+        ok = !!app.launchApplicationWithIdentifier_suspended_(bundle, false);
+      }
+    } catch (e) { noteErr("launchFull", e); }
+  }
   log("[魅族小窗] 全屏打开 " + appDisplayName(bundle) + (ok ? "" : "（启动调用失败）"));
 }
 function openAppFull(win) {
