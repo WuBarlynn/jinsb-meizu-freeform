@@ -822,17 +822,20 @@ function frontmostBundle() {
 function getAllApps() {
   if (allAppsCache) return allAppsCache;
   var res = [], seen = {};
-  // SBApplicationController 的对象方法在 jinsb 2.0 / iOS 27 已验证可用
-  safe("list0", function () {
-    var ctrl = C("SBApplicationController");
-    if (!ctrl) return;
-    var list = toArray(ctrl.sharedInstance().allApplications());
+  // LSApplicationWorkspace 的 Type=User 列表：只含用户安装的 App（实测 218 个，排除隐藏系统服务）
+  safe("list1", function () {
+    var WS = C("LSApplicationWorkspace");
+    if (!WS) return;
+    var ws = WS.defaultWorkspace();
+    var list = toArray(ws.allInstalledApplications());
     for (var i = 0; i < list.length; i++) {
       try {
-        var a = list[i];
-        var id = safe("appId0", function () { return String(a.bundleIdentifier()); }, "");
+        var p = list[i];
+        var type = safe("appType", function () { return String(p.applicationType()); }, "");
+        if (type && type !== "User") continue;
+        var id = safe("appId", function () { return String(p.applicationIdentifier()); }, "");
         if (!id || id === "null" || id === "undefined" || id === "com.apple.springboard" || seen[id]) continue;
-        var nm = safe("appName0", function () { return String(a.displayName()); }, id);
+        var nm = safe("appName", function () { return String(p.localizedName()); }, id);
         if (!nm || nm === "null" || nm === "undefined") nm = id;
         seen[id] = true;
         res.push({ id: id, name: nm });
@@ -840,19 +843,21 @@ function getAllApps() {
     }
   });
   if (!res.length) {
-    safe("list1", function () {
-      var WS = C("LSApplicationWorkspace");
-      if (!WS) return;
-      var ws = WS.defaultWorkspace();
-      var list = toArray(ws.allInstalledApplications());
+    // 兜底：SBApplicationController，剔除隐藏/内部/未安装项
+    safe("list0", function () {
+      var ctrl = C("SBApplicationController");
+      if (!ctrl) return;
+      var list = toArray(ctrl.sharedInstance().allApplications());
       for (var i = 0; i < list.length; i++) {
         try {
-          var p = list[i];
-          var type = safe("appType", function () { return String(p.applicationType()); }, "");
-          if (type && type !== "User") continue;
-          var id = safe("appId", function () { return String(p.applicationIdentifier()); }, "");
+          var a = list[i];
+          var hidden = safe("appHidden", function () { return !!a.hasHiddenTag(); }, true);
+          var internal = safe("appInternal", function () { return !!a.isInternalApplication(); }, false);
+          var uninst = safe("appUninst", function () { return !!a.isUninstalled(); }, false);
+          if (hidden || internal || uninst) continue;
+          var id = safe("appId0", function () { return String(a.bundleIdentifier()); }, "");
           if (!id || id === "null" || id === "undefined" || id === "com.apple.springboard" || seen[id]) continue;
-          var nm = safe("appName", function () { return String(p.localizedName()); }, id);
+          var nm = safe("appName0", function () { return String(a.displayName()); }, id);
           if (!nm || nm === "null" || nm === "undefined") nm = id;
           seen[id] = true;
           res.push({ id: id, name: nm });
