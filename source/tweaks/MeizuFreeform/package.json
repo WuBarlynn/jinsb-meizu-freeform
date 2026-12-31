@@ -1,7 +1,7 @@
 {
   "id": "com.wubarlynn.meizu-freeform",
   "name": "魅族小窗全手势",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "author": "WuBarlynn",
   "section": "界面",
   "description": "Flyme 风格自由小窗，支持边角扇形呼出、横竖屏、跟手缩放、迷你窗拖动贴边和全屏打开。切后台自动收为迷你窗，无需 MilkyWay。",

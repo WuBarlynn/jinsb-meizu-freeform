@@ -1,5 +1,5 @@
 // 魅族小窗全手势 (Meizu Freeform) for jinsb
-// 2.6.1 自研轻量小窗引擎（固定场景画布 + 可打断的原生动画）：
+// 2.6.2 自研轻量小窗引擎（固定场景画布 + 可打断的原生动画）：
 //   - 用 SpringBoard 的 UIScenePresentationManager 托管 App 实时画面，不依赖 MilkyWay / PullOverX；
 //   - 宿主窗口按 activeInterfaceOrientation 旋转，横屏 / 竖屏共用一套屏幕坐标；
 //   - 画面等比缩放，迷你窗 / 普通窗切换用原生 CASpringAnimation；
@@ -9,6 +9,7 @@
 var active = false;
 var switchOn = true;
 var hostWindow = null;
+var hostSetupFailed = false;
 var holder = null;
 var outsideView = null;
 var sideBar = null;
@@ -19,10 +20,7 @@ var cornerHits = [];
 var fanState = null;
 var cornerPan = null;
 var cornerFans = {};
-var warmingFans = false;
 var sideBarVisible = null;
-var motionRange;
-var dragLink = null;
 var activeDrags = 0;
 var lastMotionAt = 0;
 var moreState = null;
@@ -247,30 +245,10 @@ function applyOrientation(force) {
 }
 
 // ---------------- 动画 ----------------
-// 高刷只在滑动和大幅位移期间请求。由 UIKit 安排刷新，不给 JS 增加逐帧回调。
-function prepareMotion() {
-  if (motionRange !== undefined) return;
-  motionRange = null;
-  safe("motionRange", function () {
-    var S = C("UIScreen");
-    var fps = S && Number(S.mainScreen().maximumFramesPerSecond());
-    if (fps >= 60) motionRange = [fps >= 120 ? 80 : 60, fps, fps];
-  });
-  if (!motionRange) return;
-  safe("dragLink", function () {
-    var Link = C("UIUpdateLink");
-    if (!Link || !Link.respondsToSelector_("updateLinkForView:")) return;
-    var link = Link.updateLinkForView_(holder);
-    if (!link) return;
-    link.setPreferredFrameRateRange_(motionRange);
-    link.setRequiresContinuousUpdates_(true);
-    whenGone(link, "setEnabled:", 0);
-    dragLink = link;
-  });
-}
-function setDragRate(enabled) {
-  if (dragLink) safe("dragRate", function () { dragLink.setEnabled_(enabled); });
-}
+// 2.6.2: Let UIKit/Core Animation choose the frame rate. The 2.6.1
+// UIUpdateLink was created before the host was on screen, and native
+// frame-rate configuration can fail inside SpringBoard, beyond JS safe().
+// No update link, continuous refresh request, or CAFrameRateRange calls.
 // 图层的 transform 是 CATransform3D。分开动画 position 和标量 scale，
 // 避免把 CGAffineTransform 当作图层矩阵传入，也不需要 JS 逐帧跑定时器。
 function animateProperty(layer, key, path, from, to, duration, spring) {
@@ -289,9 +267,6 @@ function animateProperty(layer, key, path, from, to, duration, spring) {
       anim.setStiffness_(360 * speed * speed);
     }
     anim.setDuration_(duration);
-    if (motionRange && (path === "position" || (path === "transform.scale" && duration >= 0.28))) {
-      safe("animationRate", function () { anim.setPreferredFrameRateRange_(motionRange); });
-    }
     layer.addAnimation_forKey_(anim, key);
     return true;
   }
@@ -442,7 +417,7 @@ function cleanupStaleWindows() {
   });
 }
 function ensureHost() {
-  if (!active || !switchOn) return false;
+  if (!active || !switchOn || hostSetupFailed) return false;
   if (holder) return true;
   cleanupStaleWindows();
   var app = appObj();
@@ -465,31 +440,46 @@ function ensureHost() {
   if (!h) return false;
   hostWindow = h;
   holder = h;
-  prepareMotion();
-  safe("hostSetup", function () {
+  // Configure everything while hidden, with an exit cleanup registered before
+  // showing the high-level window. A JS-side bridge failure must not leave a
+  // half-initialized host visible, or trigger a fresh attempt every 0.5 s.
+  var ready = safe("hostSetup", function () {
+    h.setHidden_(true);
+    whenGone(h, "setHidden:", 1);
     h.setWindowLevel_(2001);
     h.setBackgroundColor_(clearColor());
-    h.setHidden_(false);
-    whenGone(h, "setHidden:", 1);
-  });
-  applyOrientation(true);
-  var sc = screenRect();
-  outsideView = uiView([0, 0, sc[2], sc[3]], null, 0);
-  if (outsideView) {
-    safe("outsideSetup", function () {
+    applyOrientation(true);
+    var sc = screenRect();
+    outsideView = uiView([0, 0, sc[2], sc[3]], null, 0);
+    if (outsideView) {
       outsideView.setBackgroundColor_(clearColor());
       outsideView.setUserInteractionEnabled_(true);
       outsideView.setHidden_(true);
-    });
-    addGesture("UITapGestureRecognizer", "meizu.outside", outsideView);
-    holder.addSubview_(outsideView);
+      if (addGesture("UITapGestureRecognizer", "meizu.outside", outsideView)) {
+        holder.addSubview_(outsideView);
+      } else outsideView = null;
+    }
+    ensureCornerHits();
+    layoutCornerHits();
+    refreshCornerVisibility();
+    h.setHidden_(false);
+    return true;
+  }, false);
+  if (!ready) {
+    setHidden(h, true);
+    safe("hostRollback", function () { h.setWindowLevel_(0); });
+    hostWindow = holder = outsideView = sideBar = null;
+    cornerHits = [];
+    cornerFans = {};
+    sideBarVisible = null;
+    sideBarKey = "";
+    hostSetupFailed = true;
+    log("[魅族小窗] 宿主初始化失败，已隐藏，关闭后重新启用才会重试");
+    return false;
   }
-  ensureCornerHits();
-  layoutCornerHits();
-  refreshCornerVisibility();
   if (!errLogged.hostReady) {
     errLogged.hostReady = true;
-    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.6.1）");
+    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.6.2，系统刷新率）");
   }
   return true;
 }
@@ -579,20 +569,14 @@ function refreshCornerVisibility() {
   var enabled = active && switchOn && !isLockScreen();
   var home = enabled && desktopVisible();
   var showCorners = enabled && (home || !!P("cornerInApps", false));
-  var needsFan = false;
   for (var i = 0; i < cornerHits.length; i++) {
     var hit = cornerHits[i];
     var show = showCorners && !!P(hit.side === "L" ? "cornerLeft" : "cornerRight", true);
-    if (show && !cornerFans[hit.side === "L" ? "left" : "right"]) needsFan = true;
     if (hit.visible === show) continue;
     hit.visible = show;
     if (!show && cornerPan && cornerPan.side === hit.side) hideFan();
     setHidden(hit.view, !show);
     if (show && !fanState && !menuState && !moreState) bringFront(hit.view);
-  }
-  if (needsFan && !warmingFans) {
-    warmingFans = true;
-    after(0.25, warmCornerFans);
   }
   ensureSideBar();
   if (!sideBar) return;
@@ -755,7 +739,7 @@ function visibleFrame(win) {
 function stopAnim(win) {
   if (win.dragOrigin) {
     win.dragOrigin = null;
-    if (--activeDrags === 0) setDragRate(false);
+    activeDrags = Math.max(0, activeDrags - 1);
     win.group.setTransform_([1, 0, 0, 1, 0, 0]);
   }
   if (!win.motionUntil) return;
@@ -1600,18 +1584,11 @@ function buildFan(side, touchY, axis) {
   return { overlay: overlay, group: group, side: side, cells: cells, selected: -1, pivot: [pivotX, pivotY],
     label: label, axis: isSide ? "side" : "corner", maxAng: maxAng };
 }
-function warmCornerFans() {
-  warmingFans = false;
-  if (!active || !holder || fanState || cornerPan || activeDrags) return;
-  for (var i = 0; i < cornerHits.length; i++) {
-    var hit = cornerHits[i], side = hit.side === "L" ? "left" : "right";
-    if (hit.visible && !cornerFans[side]) cornerFans[side] = buildFan(side, null, "corner");
-  }
-}
 function showFan(side, touchY, axis, tracking) {
   if (!holder || !active) return;
   if (fanState) hideFan();
   side = (side === "L" || side === "left") ? "left" : "right";
+  // Menus are constructed only in response to an actual gesture, then cached.
   var st = axis === "side" ? buildFan(side, touchY, axis) : cornerFans[side];
   if (!st && axis !== "side") st = cornerFans[side] = buildFan(side, null, "corner");
   if (!st) return;
@@ -1802,7 +1779,7 @@ function beginPan(win) {
     });
   }
   win.dragOrigin = start;
-  if (++activeDrags === 1) setDragRate(true);
+  activeDrags++;
   return start;
 }
 function trackFrame(win, f) {
@@ -2106,17 +2083,19 @@ function applyActive() {
   if (!want) { if (active) disableAll(); return; }
   var was = active;
   active = true;
-  if (ensureHost()) {
+  var ready = ensureHost();
+  if (ready) {
     applyOrientation(false);
     refreshCornerVisibility();
     updateOutside();
     orderOverlays();
     for (var i = 0; i < windows.length; i++) updateChrome(windows[i], windows[i].mode);
   }
-  if (!was) log("[魅族小窗] 已启用");
+  if (!was && ready) log("[魅族小窗] 已启用");
 }
 function disableAll() {
   active = false;
+  hostSetupFailed = false;
   lastDisplay = null;
   pendingOpens = {};
   hideFan();

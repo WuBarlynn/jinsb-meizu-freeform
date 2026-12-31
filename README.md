@@ -89,10 +89,11 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 修改 `source/` 后运行 `node --test tests/freeform.test.js`。测试模拟 jinsb 桥接和场景变化。发布前更新 `package.json` 中的版本号，用 `./build.sh` 或 `python tools/make_source.py source -o .` 生成源索引与安装包。
 
-真机回归时，建议在小窗里打开可滚动页面并记住当前位置，连续切换三档尺寸，再切换 App、进入多任务、回桌面并恢复小窗。检查画面是否闪黑、滚动位置是否保留，以及键盘是否随普通窗恢复。横屏再测一次拖动、贴边和手势中断。
+2.6.2 首次回归：先更新插件并重新 Inject，单独开关本插件，分别在桌面和 App 内等候 30 秒。若仍注销，先关闭插件，保留对应时刻的 SpringBoard .ips 崩溃日志和 JinSB 日志，再继续定位。不要频繁重复启用。确认稳定后，建议在小窗里打开可滚动页面并记住当前位置，连续切换三档尺寸，再切换 App、进入多任务、回桌面并恢复小窗。检查画面是否闪黑、滚动位置是否保留，以及键盘是否随普通窗恢复。横屏再测一次拖动、贴边和手势中断。
 
 ## 更新记录
 
+- **2.6.2（启动稳定性修复）**：取消 2.6.1 在宿主尚未显示时建立 UIUpdateLink 及设置原生高刷新率的调用，动画和拖动保留已有实现，由系统决定刷新率。左右桌面扇形改为第一次手势时创建并缓存。宿主在隐藏状态初始化，失败时隐藏并降级窗口，避免定时器反复初始化。新增启动失败、重试及原生调用回归覆盖。尚待真机验证 SpringBoard 注销是否消失。
 - **2.6.1**：桌面左右下角恢复独立滑动识别，回桌面时刷新热区并预加载两侧扇形。拖动时窗体、手柄与关闭按钮共用一次变换，松手再更新布局。拖动及窗口过渡按屏幕能力请求刷新率，实际帧率由系统调度。
 - **2.6.0**：打开、收起、还原、改尺寸和贴边使用可中断的弹簧动画。手柄和迷你窗支持跟手拖动与速度判断，扇形滑选减少边界抖动。修复单窗尺寸选择无效，减少改尺寸时的画面重排。切后台自动收为迷你窗，仅在托管场景需要时修正前台状态。
 - **2.5.0**：渲染回到 `UIScenePresentationManager` presentationView（实时内容 + appearanceStyle 2）；打开小窗时用 `SBKeyboardFocusController deferFromSBWindowScene:toTarget:lockReason:`（`SBKeyboardFocusTarget targetForFBScene:` + `SBKeyboardFocusLockReason.transientOverlayOwningKeyboard`）把键盘焦点锁到小窗 App，关闭时释放；系统键盘作为独立键盘窗口正常显示，不再手工搬键盘图层。

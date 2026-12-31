@@ -432,11 +432,10 @@ test('桌面两侧热区注册、按下、滑选、松手与再次展开，复�
   const opened = [];
   c.openAppInWindow = id => opened.push(id);
   c.refreshCornerVisibility();
-  c.warmCornerFans();
+  assert.equal(Object.keys(c.cornerFans).length, 0, '不要在启用时预建扇形菜单');
   assert.equal(c.cornerHits.length, 2);
   for (const hit of c.cornerHits) {
     const left = hit.side === 'L', side = left ? 'left' : 'right';
-    const cached = c.cornerFans[side];
     const name = hit.view.gestures[0];
     assert.equal(name, 'meizu.corner.' + hit.side);
     assert.equal(hit.view.hidden, false);
@@ -445,6 +444,8 @@ test('桌面两侧热区注册、按下、滑选、松手与再次展开，复�
     dispatchPan(hooks, name, 1, [x, 820]);
     assert.equal(c.fanState, null);
     dispatchPan(hooks, name, 2, [x, 750]);
+    const cached = c.cornerFans[side];
+    assert.ok(cached);
     assert.equal(c.fanState, cached);
     assert.equal(c.fanState.side, side);
     assert.equal(c.holder.children.at(-1), cached.overlay);
@@ -505,26 +506,20 @@ test('缺少首个回调仍能展开，快速滑动只有开始和结束也能�
   assert.deepEqual(errors, []);
 });
 
-test('手柄和迷你窗连续拖动各 120 次，每次只写外层变换，释放后恢复并停止请求高刷', () => {
+test('手柄和迷你窗连续拖动各 120 次，每次只写外层变换，释放后恢复，且不调用高刷原生桥接', () => {
   for (const mode of ['normal', 'mini']) {
     const { c, open, fire, state, classes, errors } = runtime(true);
-    const link = {
-      setPreferredFrameRateRange_(range) { this.range = [...range]; },
-      setEnabled_(v) { this.enabled = v; },
-      setRequiresContinuousUpdates_(v) { this.continuous = v; }
-    };
+    let linkCalls = 0;
     classes.UIScreen = { mainScreen: () => ({ maximumFramesPerSecond: () => 120 }) };
-    classes.UIUpdateLink = { respondsToSelector_: () => true, updateLinkForView_: () => link };
-    c.prepareMotion();
+    classes.UIUpdateLink = { respondsToSelector_: () => true, updateLinkForView_: () => { linkCalls++; throw Error('native API unsafe'); } };
     const w = open('sample', mode);
-    assert.deepEqual(w.box.layer().animations['meizu.pos'].range, [80, 120, 120]);
-    assert.deepEqual(link.range, [80, 120, 120]);
+    assert.equal(w.box.layer().animations['meizu.pos'].range, undefined);
+    assert.equal(linkCalls, 0);
     state.now += 500;
     const kind = mode === 'mini' ? 'mini.drag' : 'handle.pan';
     const initial = [...w.frame];
     fire(w, kind, 1);
-    assert.equal(link.enabled, true);
-    assert.equal(link.continuous, true);
+    assert.equal(c.activeDrags, 1);
     const writes = () => [w.box, w.handle, w.miniBar, w.miniClose, w.pview].map(v =>
       v.moves + v.transforms + v.writes + v.layer().radiusWrites);
     const before = writes(), start = w.group.transforms;
@@ -540,18 +535,17 @@ test('手柄和迷你窗连续拖动各 120 次，每次只写外层变换，释
     fire(w, kind, 4);
     assert.deepEqual(w.group.transform, [1, 0, 0, 1, 0, 0]);
     assert.deepEqual([...w.frame], initial);
-    assert.equal(link.enabled, false);
+    assert.equal(linkCalls, 0);
     assert.equal(c.activeDrags, 0);
     assert.deepEqual(errors, []);
   }
 });
 
-test('正在拖动时切后台和关闭窗口均清理拖动状态，60 Hz 设备不请求超出屏幕能力的帧率', () => {
+test('正在拖动时切后台和关闭窗口均清理拖动状态，60 Hz 设备由系统决定刷新率', () => {
   const { c, state, classes, open, fire, errors } = runtime();
   classes.UIScreen = { mainScreen: () => ({ maximumFramesPerSecond: () => 60 }) };
-  c.prepareMotion();
   const w = open();
-  assert.deepEqual(w.box.layer().animations['meizu.scale'].range, [60, 60, 60]);
+  assert.equal(w.box.layer().animations['meizu.scale'].range, undefined);
   fire(w, 'handle.pan', 1, [0, -20]);
   state.home = true;
   c.observeDisplay();
@@ -565,7 +559,7 @@ test('正在拖动时切后台和关闭窗口均清理拖动状态，60 Hz 设�
   assert.deepEqual(errors, []);
 });
 
-test('宿主启动后自动预备左右菜单，横屏重算热区和菜单，禁用时移除触控', () => {
+test('宿主启用不创建 UIUpdateLink 或预热菜单，首次手势按需创建，横屏重算，禁用时隐藏热区', () => {
   const { c, hooks, prefs, state, timers, classes, errors } = runtime(true);
   state.home = true;
   c.holder = null;
@@ -577,24 +571,68 @@ test('宿主启动后自动预备左右菜单，横屏重算热区和菜单，�
   classes.SBFTouchPassThroughWindow = {
     alloc: () => ({ initWithWindowScene_role_debugName_: () => host })
   };
+  let linkCalls = 0;
+  classes.UIScreen = { mainScreen: () => ({ maximumFramesPerSecond: () => 120, bounds: () => [0, 0, 402, 874] }) };
+  classes.UIUpdateLink = { respondsToSelector_: () => true, updateLinkForView_: () => { linkCalls++; throw Error('native API unsafe'); } };
   c.applyActive();
   assert.equal(host.hidden, false);
+  assert.equal(linkCalls, 0);
   assert.ok(c.cornerHits.every(hit => hit.view.parent === host && hit.visible));
-  assert.equal(timers.length, 1);
-  timers.shift().fn();
+  assert.equal(timers.length, 0);
+  assert.equal(Object.keys(c.cornerFans).length, 0);
+  c.showFan('right', null, 'corner');
   const old = c.cornerFans.right;
-  assert.ok(old && c.cornerFans.left);
+  assert.ok(old);
+  assert.equal(c.cornerFans.left, undefined);
+  c.hideFan();
   c.activeOrientation = () => 3;
   c.rawScreenBounds = () => [0, 0, 874, 402];
+  state.now += 200;
   c.tick();
   assert.ok(c.pointIn(c.cornerHits[1].view.frame, 848, 350));
-  timers.shift().fn();
+  assert.equal(Object.keys(c.cornerFans).length, 0);
+  c.showFan('right', null, 'corner');
   assert.notEqual(c.cornerFans.right, old);
   assert.deepEqual([...c.cornerFans.right.pivot], [856, 384]);
+  assert.equal(linkCalls, 0);
   prefs.enabled = false;
   hooks.prefs();
   assert.ok(c.cornerHits.every(hit => hit.view.hidden));
   assert.deepEqual(errors, []);
+});
+
+test('宿主初始化部分失败时保持隐藏，不循环创建，重新开关可恢复', () => {
+  const { c, hooks, state, classes, errors } = runtime(true);
+  state.home = true;
+  c.holder = null;
+  c.hostScene = () => ({ windows: () => [] });
+  c.activeOrientation = () => 1;
+  c.rawScreenBounds = c.hostBounds = () => [0, 0, 402, 874];
+  let calls = 0;
+  const hosts = [];
+  classes.SBFTouchPassThroughWindow = { alloc: () => ({
+    initWithWindowScene_role_debugName_: () => {
+      const host = view();
+      hosts.push(host);
+      calls++;
+      host.setWindowLevel_ = v => { host.level = v; };
+      if (calls === 1) host.setBackgroundColor_ = () => { throw Error('bridge failure'); };
+      return host;
+    }
+  }) };
+  c.applyActive();
+  assert.equal(hosts[0].hidden, true);
+  assert.equal(hosts[0].level, 0);
+  assert.equal(c.holder, null);
+  assert.equal(c.hostSetupFailed, true);
+  c.tick(); c.tick();
+  assert.equal(calls, 1);
+  assert.match(errors[0], /hostSetup.*bridge failure/);
+  hooks.switch(false);
+  hooks.switch(true);
+  assert.equal(calls, 2);
+  assert.equal(hosts[1].hidden, false);
+  assert.equal(c.hostSetupFailed, false);
 });
 
 test('App 侧栏点按与滑选保持可用，不借用桌面手势状态', () => {
