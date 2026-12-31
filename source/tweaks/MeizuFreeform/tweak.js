@@ -462,12 +462,14 @@ function ensureCornerHits() {
 function layoutCornerHits() {
   if (!holder || !cornerHits.length) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
-  var zW = Math.min(Math.round(w * 0.34), 150);
-  var zH = Math.min(Math.round(h * 0.42), 220);
+  var zW = 50;
+  var y0 = Math.round(h * 0.48);
+  var y1 = h - Math.round(Math.min(h * 0.10, 90));
+  if (y1 - y0 < 120) { y0 = Math.round(h * 0.42); }
   for (var i = 0; i < cornerHits.length; i++) {
     var hitObj = cornerHits[i];
     var fx = hitObj.side === "L" ? 0 : w - zW;
-    setFrameSafe(hitObj.view, [fx, h - zH, zW, zH]);
+    setFrameSafe(hitObj.view, [fx, y0, zW, Math.max(120, y1 - y0)]);
   }
 }
 function refreshCornerVisibility() {
@@ -1288,7 +1290,7 @@ function fanAppsList() {
   out.push({ bundle: "", name: "更多", more: true });
   return out;
 }
-function showFan(side) {
+function showFan(side, touchY) {
   side = (side === "L" || side === "left") ? "left" : "right";
   hideFan();
   if (!holder || !active) return;
@@ -1298,20 +1300,25 @@ function showFan(side) {
   var overlay = uiView([0, 0, w, h], black(0.16), 0);
   if (!overlay) return;
   safe("fanUI", function () { overlay.setUserInteractionEnabled_(false); });
-  var top = false;
-  var pivotX = side === "left" ? 18 : w - 18;
-  var pivotY = h - 18;
-  var R = Math.min(220, Math.max(140, Math.min(w, h) * 0.55));
-  var angTop = 88, angBottom = 10;
+  var R = Math.min(210, Math.max(140, Math.min(w, h) * 0.48));
+  var maxAng = h < 500 ? 55 : 72;
+  var margin = R * Math.sin(maxAng * Math.PI / 180) + 28;
+  var py = touchY;
+  if (!(py > 0)) py = h * 0.68;
+  py = clamp(py, margin, h - margin);
+  var pivotX = side === "left" ? 0 : w;
+  var pivotY = py;
   var cells = [];
-  var labelY = top ? 18 : h - 258;
-  var label = uiLabel([side === "left" ? 16 : w - 196, labelY, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
+  var ly = pivotY - R * Math.sin(maxAng * Math.PI / 180) - 26;
+  if (ly < 16) ly = 16;
+  var label = uiLabel([side === "left" ? 12 : w - 192, ly, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
   if (label) overlay.addSubview_(label);
   for (var i = 0; i < n; i++) {
-    var ang = n <= 1 ? 50 : angTop - (i * (angTop - angBottom) / (n - 1));
+    var ang = n <= 1 ? 0 : (-maxAng + (i * (2 * maxAng) / (n - 1)));
     var rad = ang * Math.PI / 180;
-    var cxp = pivotX + (side === "left" ? 1 : -1) * R * Math.cos(rad);
-    var cyp = pivotY + (top ? 1 : -1) * R * Math.sin(rad);
+    var dx = R * Math.cos(rad);
+    var cxp = side === "left" ? (pivotX + dx) : (pivotX - dx);
+    var cyp = pivotY + R * Math.sin(rad);
     var sz = 50;
     var tile;
     if (items[i].more) {
@@ -1335,7 +1342,7 @@ function showFan(side) {
   holder.addSubview_(overlay);
   bringFront(overlay);
   orderOverlays();
-  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, top: top };
+  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, maxAng: maxAng, axis: "side" };
   for (var j = 0; j < cells.length; j++) {
     var v = cells[j].view;
     safe("fanPop", function (vv) { return function () { vv.setAlpha_(1); popIn(vv, 0.2); }; }(v));
@@ -1350,17 +1357,18 @@ function hideFan() {
 function updateFanSelection(px, py, g) {
   if (!fanState) return;
   var st = fanState;
-  var dx = (st.side === "left" ? px - st.pivot[0] : st.pivot[0] - px);
-  var dy = st.top ? (py - st.pivot[1]) : (st.pivot[1] - py);
+  var dx = st.side === "left" ? (px - st.pivot[0]) : (st.pivot[0] - px);
+  var dy = py - st.pivot[1];
   var dist = Math.sqrt(dx * dx + dy * dy);
   var idx = -1;
   if (dist > 26) {
     var ang = Math.atan2(dy, dx) * 180 / Math.PI;
+    var maxAng = st.maxAng || 72;
+    if (ang > maxAng) ang = maxAng;
+    if (ang < -maxAng) ang = -maxAng;
     var n = st.cells.length;
     if (n > 1) {
-      if (ang > 88) ang = 88;
-      if (ang < 10) ang = 10;
-      var t = (88 - ang) / 78;
+      var t = (ang + maxAng) / (2 * maxAng);
       idx = Math.round(t * (n - 1));
       if (idx < 0) idx = 0;
       if (idx > n - 1) idx = n - 1;
@@ -1404,7 +1412,7 @@ function cornerGesture(side, g) {
     if (st.mode === "none") {
       st.mode = "fan";
       log("[魅族小窗] 展开扇形 " + side);
-      showFan(side);
+      showFan(side, st.start ? st.start[1] : null);
     }
     if (st.mode === "fan") updateFanSelection(x, y, st);
     return;
