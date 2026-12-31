@@ -1,7 +1,7 @@
 {
   "id": "com.wubarlynn.meizu-freeform",
   "name": "魅族小窗全手势",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "author": "WuBarlynn",
   "section": "界面",
   "description": "Flyme 3.0 风格自由小窗（自研轻量引擎 2.1）：横竖屏自适应、边角扇形呼出、普通窗 / 迷你窗、横条上滑变迷你、迷你拖动/单击还原、全屏直接打开真实 App；无需 MilkyWay。",
@@ -14,15 +14,46 @@
     },
     {
       "key": "cornerLeft",
-      "title": "左下角扇形呼出",
+      "title": "桌面：左下角扇形呼出",
       "kind": "switch",
       "default": true
     },
     {
       "key": "cornerRight",
-      "title": "右下角扇形呼出",
+      "title": "桌面：右下角扇形呼出",
       "kind": "switch",
       "default": true
+    },
+    {
+      "key": "cornerInApps",
+      "title": "App 内也显示底部角标（实验）",
+      "kind": "switch",
+      "default": false
+    },
+    {
+      "key": "appSideBar",
+      "title": "App 内显示侧边细竖条",
+      "kind": "switch",
+      "default": true
+    },
+    {
+      "key": "sideBarSide",
+      "title": "侧边细竖条位置",
+      "kind": "choice",
+      "default": "右侧",
+      "options": [
+        "右侧",
+        "左侧"
+      ]
+    },
+    {
+      "key": "sideBarY",
+      "title": "侧边竖条高度（屏幕比例）",
+      "kind": "slider",
+      "default": 0.78,
+      "min": 0.35,
+      "max": 0.95,
+      "step": 0.01
     },
     {
       "key": "fanApps",
@@ -31,8 +62,17 @@
       "default": "com.tencent.xin,com.tencent.mqq,com.netease.cloudmusic,com.ss.iphone.ugc.Aweme,com.xiaojukeji.didi,com.xingin.discover"
     },
     {
+      "key": "maxWindows",
+      "title": "最多同时小窗数",
+      "kind": "slider",
+      "default": 2,
+      "min": 1,
+      "max": 3,
+      "step": 1
+    },
+    {
       "key": "outsideTap",
-      "title": "点击小窗外",
+      "title": "点击普通小窗外",
       "kind": "choice",
       "default": "单击关闭",
       "options": [
@@ -60,7 +100,7 @@
     },
     {
       "kind": "note",
-      "title": "2.2.2 自研小窗引擎：侧边竖条加粗到 9pt、白线 3×46pt；桌面底部左右角扇形；App 内细竖条触发；迷你态透传操作其它 App；贴边保持画面常驻。"
+      "title": "2.3.0：桌面用底部左右角扇形；App 内默认在右侧显示细竖条（可改左侧/高度）。普通窗下方横条上滑变迷你、下滑全屏打开真实 App、点按菜单；迷你窗顶部横条拖动、点窗还原。相机类操作请用「全屏」打开真实 App。"
     }
   ]
 }

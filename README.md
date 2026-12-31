@@ -45,8 +45,13 @@ https://wubarlynn.github.io/jinsb-meizu-freeform/
 | key | 默认 | 说明 |
 |---|---|---|
 | enabled | 开 | 总开关 |
-| cornerLeft / cornerRight | 开 | 左下 / 右下边角呼出 |
+| cornerLeft / cornerRight | 开 | 桌面左下 / 右下边角呼出 |
+| cornerInApps | 关 | App 内也显示底部角标（实验） |
+| appSideBar | 开 | App 内显示侧边细竖条 |
+| sideBarSide | 右侧 | 侧边竖条位置：右侧 / 左侧 |
+| sideBarY | 0.78 | 侧边竖条高度（屏幕比例 0.35–0.95） |
 | fanApps | 6 个常用 App | 扇形快捷应用 bundle id（最多 6 个，逗号分隔） |
+| maxWindows | 2 | 最多同时小窗数（1–3） |
 | outsideTap | 单击关闭 | 单击关闭 / 双击关闭 / 不关闭 |
 | bubbleSize | 中 | 迷你窗默认尺寸 小 / 中 / 大 |
 | haptics | 开 | 触感反馈 |
@@ -79,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.3.0**：设置项补齐：`cornerInApps` 开关、`appSideBar` 开关、`sideBarSide` 左右位置、`sideBarY` 高度滑块、`maxWindows` 小窗数滑块；设置改动即时生效，侧边条自动左右镜像。
 - **2.2.2**：侧边竖条胶囊加粗到 9×72pt，白线加粗到 3×46pt（触控区 26×96）。
 - **2.2.1**：App 内右侧竖条改细（视觉胶囊 6×72 + 白线 2×34），下移至约 78% 高度，触控区 24×96。
 - **2.2.0**：桌面恢复底部左右角扇形手势；App 前台（`SpringBoard isShowingHomescreen == NO`）自动显示右侧靠下的细竖向小横条（12×76 深色胶囊 + 白色竖条，触控区 34×108），点按或按住向内拖展开侧边扇形；桌面隐藏侧边条，App 内隐藏底部角标。

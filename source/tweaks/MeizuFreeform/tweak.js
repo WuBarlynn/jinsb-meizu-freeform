@@ -479,9 +479,14 @@ function layoutCornerHits() {
     setFrameSafe(hitObj.view, [fx, h - z, z, z]);
   }
 }
+function sideBarSide() {
+  return String(P("sideBarSide", "右侧")) === "左侧" ? "left" : "right";
+}
 function sideBarTopY() {
   var h = screenRect()[3];
-  var y = Math.round(h * 0.78 - 48);
+  var frac = Number(P("sideBarY", 0.78));
+  if (!(frac >= 0.2 && frac <= 0.99)) frac = 0.78;
+  var y = Math.round(h * frac - 48);
   return clamp(y, 54, Math.max(54, h - 160));
 }
 function ensureSideBar() {
@@ -511,12 +516,18 @@ function ensureSideBar() {
 function layoutSideBar() {
   if (!holder || !sideBar) return;
   var sc = screenRect(), w = sc[2];
-  setFrameSafe(sideBar, [w - 26, sideBarTopY(), 26, 96]);
+  var side = sideBarSide();
+  var x = side === "left" ? 0 : w - 26;
+  setFrameSafe(sideBar, [x, sideBarTopY(), 26, 96]);
+  var cap = null;
+  safe("sideBarCapRef", function () { var ss = sideBar.subviews(); if (ss && ss.length) cap = ss[0]; });
+  if (cap) setFrameSafe(cap, [side === "left" ? 5 : 12, 12, 9, 72]);
 }
 function refreshCornerVisibility() {
   var home = isHomeScreen();
-  var left = active && home && !!P("cornerLeft", true);
-  var right = active && home && !!P("cornerRight", true);
+  var showCorners = home || !!P("cornerInApps", false);
+  var left = active && showCorners && !!P("cornerLeft", true);
+  var right = active && showCorners && !!P("cornerRight", true);
   for (var i = 0; i < cornerHits.length; i++) {
     var h = cornerHits[i];
     var show = h.side === "L" ? left : right;
@@ -524,7 +535,7 @@ function refreshCornerVisibility() {
   }
   ensureSideBar();
   if (sideBar) {
-    var showSide = active && switchOn && !!P("enabled", true) && !home;
+    var showSide = active && switchOn && !!P("enabled", true) && !home && !!P("appSideBar", true);
     setHidden(sideBar, !showSide);
     if (showSide) {
       var sc = screenRect();
@@ -1035,7 +1046,9 @@ function openAppInWindow(bundle, mode, origin) {
     }
   }
   if (pendingOpens[bundle]) return;
-  if (windows.length >= 2) closeWin(windows[0]);
+  var maxWins = Math.round(Number(P("maxWindows", 2)));
+  if (!(maxWins >= 1)) maxWins = 2;
+  while (windows.length >= maxWins) closeWin(windows[0]);
   var scene = sceneOf(bundle);
   if (scene) { createWin(bundle, scene, mode || "normal", origin); return; }
   pendingOpens[bundle] = true;
@@ -1506,7 +1519,7 @@ function sidebarGesture(kind, g) {
   if (kind === "tap") {
     if (state !== 3) return;
     if (fanState) { hideFan(); return; }
-    showFan("right", sideBarTopY() + 48, "side");
+    showFan(sideBarSide(), sideBarTopY() + 48, "side");
     return;
   }
   if (state === 1) {
@@ -1525,7 +1538,7 @@ function sidebarGesture(kind, g) {
     if (!st.moved && Math.sqrt(sx * sx + sy * sy) > 8) {
       st.moved = true;
       log("[魅族小窗] 侧边条展开");
-      showFan("right", st.start[1], "side");
+      showFan(sideBarSide(), st.start[1], "side");
     }
     if (!st.moved) return;
     if (fanState) updateFanSelection(x, y2, null);
