@@ -486,16 +486,16 @@ function sideBarTopY() {
 }
 function ensureSideBar() {
   if (!holder || sideBar) return;
-  var v = uiView([0, 0, 24, 96], null, 0);
+  var v = uiView([0, 0, 26, 96], null, 0);
   if (!v) return;
   safe("sideBarUI", function () {
     v.setBackgroundColor_(clearColor());
     v.setUserInteractionEnabled_(true);
   });
-  var cap = uiView([12, 12, 6, 72], rgb(0.06, 0.06, 0.08, 0.62), 3);
+  var cap = uiView([12, 12, 9, 72], rgb(0.06, 0.06, 0.08, 0.62), 4.5);
   if (cap) {
     safe("sideBarCap", function () { cap.setUserInteractionEnabled_(false); });
-    var bar = uiView([2, 19, 2, 34], white(0.95), 1);
+    var bar = uiView([3, 13, 3, 46], white(0.95), 1.5);
     if (bar) {
       safe("sideBarBar", function () { bar.setUserInteractionEnabled_(false); });
       cap.addSubview_(bar);
@@ -511,7 +511,7 @@ function ensureSideBar() {
 function layoutSideBar() {
   if (!holder || !sideBar) return;
   var sc = screenRect(), w = sc[2];
-  setFrameSafe(sideBar, [w - 24, sideBarTopY(), 24, 96]);
+  setFrameSafe(sideBar, [w - 26, sideBarTopY(), 26, 96]);
 }
 function refreshCornerVisibility() {
   var home = isHomeScreen();
