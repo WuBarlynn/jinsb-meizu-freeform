@@ -1,7 +1,7 @@
 {
   "id": "com.wubarlynn.meizu-freeform",
   "name": "魅族小窗全手势",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "author": "WuBarlynn",
   "section": "界面",
   "description": "Flyme 3.0 风格自由小窗（自研轻量引擎 2.1）：横竖屏自适应、边角扇形呼出、普通窗 / 迷你窗、横条上滑变迷你、迷你拖动/单击还原、全屏直接打开真实 App；无需 MilkyWay。",
@@ -59,7 +59,7 @@
       "key": "fanApps",
       "title": "扇形快捷应用（最多 6 个 bundle id，逗号分隔）",
       "kind": "text",
-      "default": "com.tencent.xin,com.tencent.mqq,com.ss.iphone.ugc.Aweme,com.delicloud.app.smartoffice,com.xiaojukeji.didi,com.xingin.discover"
+      "default": "com.tencent.xin,com.tencent.mqq,com.delicloud.app.smartoffice,com.xiaojukeji.didi,com.xingin.discover"
     },
     {
       "key": "maxWindows",
