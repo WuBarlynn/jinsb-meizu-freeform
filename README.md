@@ -84,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.4.2**：键盘层识别扩展为递归检查类名含 `Keyboard` / `ExternalSceneLayerHost`（覆盖 `_UIKeyboardLayerHostView` 及包装层），命中后移到小窗外全屏托管。
 - **2.4.1**：键盘层重建改为按 layer contextID 变化触发（不再只看数量），外部键盘层保留原生 frame 全屏上屏，并每秒重新 setForeground 保持场景活跃。
 - **2.4.0**：渲染从 `UIScenePresentationManager` 切到 `_UISceneLayerHostContainerView` 场景图层宿主；`_UIExternalSceneLayerHostView`（键盘层）单独全屏托管，修复小窗内输入法黑屏/不可用；横屏普通窗最大高度由 74% 提高到 88%，控制横条改为窗口侧边的竖向胶囊；主内容层仍按等比缩放在窗内。
 - **2.3.3**：锁屏界面隐藏侧边细竖条（`SBLockScreenManager isUILocked` 检测）。

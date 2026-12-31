@@ -628,7 +628,21 @@ function rebuildWinLayers(win) {
     if (!hv) continue;
     var desc = String(hv);
     classLog.push(desc.slice(0, 48));
-    if (desc.indexOf("_UIExternalSceneLayerHostView") >= 0 || desc.indexOf("ExternalSceneLayerHost") >= 0) {
+    var isKb = false;
+    safe("kbCheck", function () {
+      function hasKb(v, depth) {
+        if (!v || depth > 3) return false;
+        var dd = String(v).toLowerCase();
+        if (dd.indexOf("keyboard") >= 0 || dd.indexOf("externalscenelayerhost") >= 0) return true;
+        var ss = toArray(v.subviews());
+        for (var q = 0; q < ss.length && q < 8; q++) {
+          if (hasKb(ss[q], depth + 1)) return true;
+        }
+        return false;
+      }
+      isKb = hasKb(hv, 0);
+    });
+    if (isKb) {
       safe("kbHostAdd", function (hh) {
         return function () {
           hh.setHidden_(false);
