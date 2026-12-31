@@ -599,7 +599,18 @@ function rebuildWinLayers(win) {
     var lm = win.scene.layerManager();
     if (lm) layers = toArray(lm.layers());
   });
-  var sig = String(layers.length);
+  var sigParts = [String(layers.length)];
+  for (var si = 0; si < layers.length; si++) {
+    var id = "";
+    safe("layerId", function (layer) {
+      return function () {
+        if (layer.respondsToSelector_("contextID")) id = String(layer.contextID());
+        else if (layer.respondsToSelector_("identifier")) id = String(layer.identifier());
+      };
+    }(layers[si]));
+    sigParts.push(id);
+  }
+  var sig = sigParts.join(",");
   if (win.layerSig === sig) return;
   win.layerSig = sig;
   if (win.keyboardViews) {
@@ -609,23 +620,30 @@ function rebuildWinLayers(win) {
   var oldSubs = toArray(win.contentHost.subviews());
   for (var j = 0; j < oldSubs.length; j++) removeView(oldSubs[j]);
   var sw = win.sceneSize[0], sh = win.sceneSize[1];
-  var sc = screenRect();
+  var classLog = [];
   for (var i = 0; i < layers.length; i++) {
     var hv = safe("createLayerHostView", function (layer) {
       return function () { return win.contentHost._createHostViewForLayer_(layer); };
     }(layers[i]), null);
     if (!hv) continue;
     var desc = String(hv);
-    if (desc.indexOf("_UIExternalSceneLayerHostView") >= 0) {
-      safe("kbHostFrame", function (hh) {
+    classLog.push(desc.slice(0, 48));
+    if (desc.indexOf("_UIExternalSceneLayerHostView") >= 0 || desc.indexOf("ExternalSceneLayerHost") >= 0) {
+      safe("kbHostAdd", function (hh) {
         return function () {
-          hh.setTransform_([1, 0, 0, 1, 0, 0]);
-          hh.setFrame_([0, 0, sc[2], sc[3]]);
           hh.setHidden_(false);
+          hh.setUserInteractionEnabled_(true);
+          var fr = null;
+          safe("kbFrameRead", function () { fr = hh.frame(); });
+          if (!fr || Number(fr[2]) <= 0 || Number(fr[3]) <= 0) {
+            var sc = screenRect();
+            hh.setFrame_([0, 0, sc[2], sc[3]]);
+          }
         };
       }(hv));
       holder.addSubview_(hv);
       win.keyboardViews.push(hv);
+      log("[魅族小窗] 键盘层 " + desc.slice(0, 90));
     } else {
       safe("layerHostFrame2", function (hh) {
         return function () { hh.setTransform_([1, 0, 0, 1, 0, 0]); hh.setFrame_([0, 0, sw, sh]); };
@@ -635,7 +653,7 @@ function rebuildWinLayers(win) {
   }
   layoutContent(win, win.frame[2], win.frame[3]);
   orderOverlays();
-  log("[魅族小窗] 场景图层 " + layers.length + " 个" + (win.keyboardViews.length ? "（含键盘层）" : ""));
+  log("[魅族小窗] 场景图层 " + layers.length + " 个 [" + classLog.join(" | ") + "]" + (win.keyboardViews.length ? "（含键盘层）" : ""));
 }
 function sceneSize(scene) {
   var sz = null;
@@ -1993,6 +2011,7 @@ function disableAll() {
   refreshCornerVisibility();
   log("[魅族小窗] 已停用");
 }
+var tickCount = 0;
 function tick() {
   if (!active) return;
   if (!holder) {
@@ -2003,7 +2022,11 @@ function tick() {
   }
   applyOrientation(false);
   refreshCornerVisibility();
-  for (var wi = 0; wi < windows.length; wi++) rebuildWinLayers(windows[wi]);
+  tickCount++;
+  for (var wi = 0; wi < windows.length; wi++) {
+    if (tickCount % 2 === 0 && windows[wi].scene) setSceneForeground(windows[wi].scene, true);
+    rebuildWinLayers(windows[wi]);
+  }
   checkDbg();
 }
 
