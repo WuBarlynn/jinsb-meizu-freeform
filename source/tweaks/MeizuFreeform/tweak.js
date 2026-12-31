@@ -11,6 +11,8 @@ var switchOn = true;
 var hostWindow = null;
 var holder = null;
 var outsideView = null;
+var sideBar = null;
+var sideBarKey = "";
 
 var windows = [];
 var cornerHits = [];
@@ -117,6 +119,14 @@ function toArray(x) {
 // ---------------- 屏幕 / 方向 ----------------
 function appObj() {
   return safe("app", function () { return C("UIApplication").sharedApplication(); }, null);
+}
+function isHomeScreen() {
+  var r = true;
+  safe("homeScreen", function () {
+    var app = appObj();
+    if (app && app.respondsToSelector_("isShowingHomescreen")) r = !!app.isShowingHomescreen();
+  });
+  return r;
 }
 function hostScene() {
   return safe("hostScene", function () {
@@ -462,23 +472,63 @@ function ensureCornerHits() {
 function layoutCornerHits() {
   if (!holder || !cornerHits.length) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
-  var zW = 50;
-  var y0 = Math.round(h * 0.48);
-  var y1 = h - Math.round(Math.min(h * 0.10, 90));
-  if (y1 - y0 < 120) { y0 = Math.round(h * 0.42); }
+  var z = 84;
   for (var i = 0; i < cornerHits.length; i++) {
     var hitObj = cornerHits[i];
-    var fx = hitObj.side === "L" ? 0 : w - zW;
-    setFrameSafe(hitObj.view, [fx, y0, zW, Math.max(120, y1 - y0)]);
+    var fx = hitObj.side === "L" ? 0 : w - z;
+    setFrameSafe(hitObj.view, [fx, h - z, z, z]);
   }
 }
+function ensureSideBar() {
+  if (!holder || sideBar) return;
+  var v = uiView([0, 0, 34, 108], null, 0);
+  if (!v) return;
+  safe("sideBarUI", function () {
+    v.setBackgroundColor_(clearColor());
+    v.setUserInteractionEnabled_(true);
+  });
+  var cap = uiView([16, 16, 12, 76], rgb(0.06, 0.06, 0.08, 0.62), 6);
+  if (cap) {
+    safe("sideBarCap", function () { cap.setUserInteractionEnabled_(false); });
+    var bar = uiView([19.5, 34, 5, 40], white(0.92), 2.5);
+    if (bar) {
+      safe("sideBarBar", function () { bar.setUserInteractionEnabled_(false); });
+      cap.addSubview_(bar);
+    }
+    v.addSubview_(cap);
+  }
+  addGesture("UIPanGestureRecognizer", "meizu.sidebar.pan", v);
+  addGesture("UITapGestureRecognizer", "meizu.sidebar.tap", v);
+  holder.addSubview_(v);
+  setHidden(v, true);
+  sideBar = v;
+}
+function layoutSideBar() {
+  if (!holder || !sideBar) return;
+  var sc = screenRect(), w = sc[2], h = sc[3];
+  var y = Math.round(h * 0.62 - 54);
+  y = clamp(y, 54, Math.max(54, h - 170));
+  setFrameSafe(sideBar, [w - 34, y, 34, 108]);
+}
 function refreshCornerVisibility() {
-  var left = active && !!P("cornerLeft", true);
-  var right = active && !!P("cornerRight", true);
+  var home = isHomeScreen();
+  var left = active && home && !!P("cornerLeft", true);
+  var right = active && home && !!P("cornerRight", true);
   for (var i = 0; i < cornerHits.length; i++) {
     var h = cornerHits[i];
     var show = h.side === "L" ? left : right;
     setHidden(h.view, !show);
+  }
+  ensureSideBar();
+  if (sideBar) {
+    var showSide = active && switchOn && !!P("enabled", true) && !home;
+    setHidden(sideBar, !showSide);
+    if (showSide) {
+      var sc = screenRect();
+      var key = Math.round(sc[2]) + "x" + Math.round(sc[3]);
+      if (sideBarKey !== key) { sideBarKey = key; layoutSideBar(); }
+      bringFront(sideBar);
+    }
   }
 }
 function orderOverlays() {
@@ -490,6 +540,7 @@ function orderOverlays() {
     if (win.chromeViews) for (var k = 0; k < win.chromeViews.length; k++) bringFront(win.chromeViews[k]);
   }
   for (var j = 0; j < cornerHits.length; j++) bringFront(cornerHits[j].view);
+  if (sideBar) bringFront(sideBar);
   if (fanState && fanState.overlay) bringFront(fanState.overlay);
   if (moreState && moreState.overlay) bringFront(moreState.overlay);
   if (menuState && menuState.overlay) bringFront(menuState.overlay);
@@ -1290,8 +1341,9 @@ function fanAppsList() {
   out.push({ bundle: "", name: "更多", more: true });
   return out;
 }
-function showFan(side, touchY) {
+function showFan(side, touchY, axis) {
   side = (side === "L" || side === "left") ? "left" : "right";
+  var isSide = axis === "side";
   hideFan();
   if (!holder || !active) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
@@ -1299,80 +1351,135 @@ function showFan(side, touchY) {
   var n = items.length;
   var overlay = uiView([0, 0, w, h], black(0.16), 0);
   if (!overlay) return;
-  safe("fanUI", function () { overlay.setUserInteractionEnabled_(false); });
-  var R = Math.min(210, Math.max(140, Math.min(w, h) * 0.48));
-  var maxAng = h < 500 ? 55 : 72;
-  var margin = R * Math.sin(maxAng * Math.PI / 180) + 28;
-  var py = touchY;
-  if (!(py > 0)) py = h * 0.68;
-  py = clamp(py, margin, h - margin);
-  var pivotX = side === "left" ? 0 : w;
-  var pivotY = py;
+  safe("fanUI", function () { overlay.setUserInteractionEnabled_(true); });
+  addGesture("UITapGestureRecognizer", "meizu.fan", overlay);
   var cells = [];
-  var ly = pivotY - R * Math.sin(maxAng * Math.PI / 180) - 26;
-  if (ly < 16) ly = 16;
-  var label = uiLabel([side === "left" ? 12 : w - 192, ly, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
-  if (label) overlay.addSubview_(label);
-  for (var i = 0; i < n; i++) {
-    var ang = n <= 1 ? 0 : (-maxAng + (i * (2 * maxAng) / (n - 1)));
-    var rad = ang * Math.PI / 180;
-    var dx = R * Math.cos(rad);
-    var cxp = side === "left" ? (pivotX + dx) : (pivotX - dx);
-    var cyp = pivotY + R * Math.sin(rad);
-    var sz = 50;
-    var tile;
-    if (items[i].more) {
-      tile = uiView([0, 0, sz, sz], rgb(0.16, 0.16, 0.19, 0.95), sz / 2);
-      if (tile) {
-        tile.setUserInteractionEnabled_(false);
-        tile.addSubview_(uiLabel([0, 0, sz, sz], "更多", 13, white(0.95), 1));
-      }
-    } else {
-      tile = makeRoundIcon(items[i].bundle, sz);
+  var R, pivotX, pivotY, label, maxAng = 0;
+  if (!isSide) {
+    R = Math.min(220, Math.max(140, Math.min(w, h) * 0.55));
+    var angTop = 88, angBottom = 10;
+    pivotX = side === "left" ? 18 : w - 18;
+    pivotY = h - 18;
+    var labelY = h - 258;
+    label = uiLabel([side === "left" ? 16 : w - 196, labelY, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
+    if (label) overlay.addSubview_(label);
+    for (var i = 0; i < n; i++) {
+      var ang = n <= 1 ? 50 : angTop - (i * (angTop - angBottom) / (n - 1));
+      var rad = ang * Math.PI / 180;
+      var cxp = pivotX + (side === "left" ? 1 : -1) * R * Math.cos(rad);
+      var cyp = pivotY - R * Math.sin(rad);
+      addFanTile(overlay, items[i], cxp, cyp, cells);
     }
-    if (!tile) continue;
-    safe("fanTile", function () { tile.setUserInteractionEnabled_(false); });
-    setFrameSafe(tile, [Math.round(cxp - sz / 2), Math.round(cyp - sz / 2), sz, sz]);
-    safe("fanAdd", function () { overlay.addSubview_(tile); });
-    cells.push({
-      view: tile, item: items[i], center: [cxp, cyp],
-      rect: [cxp - sz / 2, cyp - sz / 2, sz, sz]
-    });
+  } else {
+    R = Math.min(210, Math.max(140, Math.min(w, h) * 0.48));
+    maxAng = h < 500 ? 55 : 72;
+    var margin = R * Math.sin(maxAng * Math.PI / 180) + 28;
+    var py = touchY;
+    if (!(py > 0)) py = h * 0.68;
+    py = clamp(py, margin, h - margin);
+    pivotX = side === "left" ? 0 : w;
+    pivotY = py;
+    var ly = pivotY - R * Math.sin(maxAng * Math.PI / 180) - 26;
+    if (ly < 16) ly = 16;
+    label = uiLabel([side === "left" ? 12 : w - 192, ly, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
+    if (label) overlay.addSubview_(label);
+    for (var j = 0; j < n; j++) {
+      var ang2 = n <= 1 ? 0 : (-maxAng + (j * (2 * maxAng) / (n - 1)));
+      var rad2 = ang2 * Math.PI / 180;
+      var dx = R * Math.cos(rad2);
+      var cxp2 = side === "left" ? (pivotX + dx) : (pivotX - dx);
+      var cyp2 = pivotY + R * Math.sin(rad2);
+      addFanTile(overlay, items[j], cxp2, cyp2, cells);
+    }
   }
   holder.addSubview_(overlay);
   bringFront(overlay);
   orderOverlays();
-  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, maxAng: maxAng, axis: "side" };
-  for (var j = 0; j < cells.length; j++) {
-    var v = cells[j].view;
+  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, axis: isSide ? "side" : "corner", maxAng: maxAng };
+  for (var k = 0; k < cells.length; k++) {
+    var v = cells[k].view;
     safe("fanPop", function (vv) { return function () { vv.setAlpha_(1); popIn(vv, 0.2); }; }(v));
   }
   fadeIn(overlay, 0.16);
+}
+function addFanTile(overlay, item, cxp, cyp, cells) {
+  var sz = 50;
+  var tile;
+  if (item.more) {
+    tile = uiView([0, 0, sz, sz], rgb(0.16, 0.16, 0.19, 0.95), sz / 2);
+    if (tile) {
+      tile.setUserInteractionEnabled_(false);
+      tile.addSubview_(uiLabel([0, 0, sz, sz], "更多", 13, white(0.95), 1));
+    }
+  } else {
+    tile = makeRoundIcon(item.bundle, sz);
+  }
+  if (!tile) return;
+  safe("fanTile", function () { tile.setUserInteractionEnabled_(false); });
+  setFrameSafe(tile, [Math.round(cxp - sz / 2), Math.round(cyp - sz / 2), sz, sz]);
+  safe("fanAdd", function () { overlay.addSubview_(tile); });
+  cells.push({ view: tile, item: item, center: [cxp, cyp], rect: [cxp - sz / 2, cyp - sz / 2, sz, sz] });
 }
 function hideFan() {
   if (!fanState) return;
   removeView(fanState.overlay);
   fanState = null;
 }
+function fanGesture(g) {
+  if (g.state() !== 3 || !fanState) return;
+  var st = fanState;
+  var p = null;
+  safe("fanLoc", function () { var v = g.locationInView_(st.overlay); if (v) p = [Number(v[0]), Number(v[1])]; });
+  if (!p) return;
+  for (var i = 0; i < st.cells.length; i++) {
+    var c = st.cells[i];
+    if (pointIn(c.rect, p[0], p[1])) {
+      var item = c.item, center = c.center;
+      hideFan();
+      vibrate(1);
+      if (item.more) openMorePanel();
+      else openAppInWindow(item.bundle, "normal", center);
+      return;
+    }
+  }
+  hideFan();
+}
 function updateFanSelection(px, py, g) {
   if (!fanState) return;
   var st = fanState;
-  var dx = st.side === "left" ? (px - st.pivot[0]) : (st.pivot[0] - px);
-  var dy = py - st.pivot[1];
+  var dx, dy, ang;
+  if (st.axis === "corner") {
+    dx = st.side === "left" ? px - st.pivot[0] : st.pivot[0] - px;
+    dy = st.pivot[1] - py;
+  } else {
+    dx = st.side === "left" ? (px - st.pivot[0]) : (st.pivot[0] - px);
+    dy = py - st.pivot[1];
+  }
   var dist = Math.sqrt(dx * dx + dy * dy);
   var idx = -1;
   if (dist > 26) {
-    var ang = Math.atan2(dy, dx) * 180 / Math.PI;
-    var maxAng = st.maxAng || 72;
-    if (ang > maxAng) ang = maxAng;
-    if (ang < -maxAng) ang = -maxAng;
+    ang = Math.atan2(dy, dx) * 180 / Math.PI;
     var n = st.cells.length;
-    if (n > 1) {
-      var t = (ang + maxAng) / (2 * maxAng);
-      idx = Math.round(t * (n - 1));
-      if (idx < 0) idx = 0;
-      if (idx > n - 1) idx = n - 1;
-    } else if (n === 1) idx = 0;
+    if (st.axis === "corner") {
+      if (ang > 88) ang = 88;
+      if (ang < 10) ang = 10;
+      if (n > 1) {
+        var t = (88 - ang) / 78;
+        idx = Math.round(t * (n - 1));
+        if (idx < 0) idx = 0;
+        if (idx > n - 1) idx = n - 1;
+      } else if (n === 1) idx = 0;
+    } else {
+      var maxAng = st.maxAng || 72;
+      if (ang > maxAng) ang = maxAng;
+      if (ang < -maxAng) ang = -maxAng;
+      if (n > 1) {
+        var t2 = (ang + maxAng) / (2 * maxAng);
+        idx = Math.round(t2 * (n - 1));
+        if (idx < 0) idx = 0;
+        if (idx > n - 1) idx = n - 1;
+      } else if (n === 1) idx = 0;
+    }
   }
   if (g) g.selected = idx;
   if (st.selected === idx) return;
@@ -1390,6 +1497,56 @@ function updateFanSelection(px, py, g) {
     safe("fanLabel", function () { st.label.setText_(txt); st.label.setAlpha_(idx >= 0 ? 1 : 0); });
   }
   if (idx >= 0) vibrate(0);
+}
+function sidebarGesture(kind, g) {
+  var state = g.state();
+  if (kind === "tap") {
+    if (state !== 3) return;
+    if (fanState) { hideFan(); return; }
+    var sc = screenRect(), h = sc[3];
+    var y = Math.round(h * 0.62 - 54);
+    y = clamp(y, 54, Math.max(54, h - 170));
+    showFan("right", y + 54, "side");
+    return;
+  }
+  if (state === 1) {
+    sidebarGesture.st = { start: null, moved: false };
+    var p0 = g.locationInView_(holder);
+    sidebarGesture.st.start = p0 ? [Number(p0[0]), Number(p0[1])] : [0, 0];
+    return;
+  }
+  var st = sidebarGesture.st;
+  if (!st) return;
+  if (state === 2) {
+    var p = g.locationInView_(holder);
+    if (!p) return;
+    var x = Number(p[0]), y2 = Number(p[1]);
+    var sx = x - st.start[0], sy = y2 - st.start[1];
+    if (!st.moved && Math.sqrt(sx * sx + sy * sy) > 8) {
+      st.moved = true;
+      log("[魅族小窗] 侧边条展开");
+      showFan("right", st.start[1], "side");
+    }
+    if (!st.moved) return;
+    if (fanState) updateFanSelection(x, y2, null);
+    return;
+  }
+  if (state === 3 || state === 4) {
+    sidebarGesture.st = null;
+    if (st.moved && fanState) {
+      var item = null, center = null, sel = fanState.selected;
+      if (state === 3 && sel >= 0 && fanState.cells[sel]) {
+        item = fanState.cells[sel].item;
+        center = fanState.cells[sel].center;
+      }
+      hideFan();
+      if (item) {
+        vibrate(1);
+        if (item.more) openMorePanel();
+        else openAppInWindow(item.bundle, "normal", center);
+      }
+    }
+  }
 }
 function cornerGesture(side, g) {
   var state = g.state();
@@ -1412,7 +1569,7 @@ function cornerGesture(side, g) {
     if (st.mode === "none") {
       st.mode = "fan";
       log("[魅族小窗] 展开扇形 " + side);
-      showFan(side, st.start ? st.start[1] : null);
+      showFan(side, null, "corner");
     }
     if (st.mode === "fan") updateFanSelection(x, y, st);
     return;
@@ -1621,6 +1778,8 @@ function parseGesture(name, g) {
   if (parts[0] !== "meizu") return;
   var kind = parts[1];
   if (kind === "corner") { cornerGesture(parts[2], g); return; }
+  if (kind === "sidebar") { sidebarGesture(parts[2], g); return; }
+  if (kind === "fan") { fanGesture(g); return; }
   if (kind === "outside") { outsideGesture(g); return; }
   if (kind === "more") { moreGesture(g); return; }
   if (kind === "menu") { menuGesture(g); return; }
@@ -1771,6 +1930,7 @@ function tick() {
     }
   }
   applyOrientation(false);
+  refreshCornerVisibility();
   checkDbg();
 }
 
