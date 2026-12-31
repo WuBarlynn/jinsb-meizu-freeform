@@ -8,8 +8,13 @@ var TAG_CORNER_L = 101;
 var TAG_CORNER_R = 102;
 var TAG_BOTTOM_L = 103;
 var TAG_BOTTOM_R = 104;
-var TAG_EAR = 201;
 var TAG_OUTSIDE = 202;
+var TAG_MORE = 700;
+var TAG_MENU = 701;
+var TAG_IND_BASE = 1000;      // + win.id：普通/全屏窗底部指示条
+var TAG_MINI_BASE = 2000;     // + win.id：迷你窗整窗触控层
+var TAG_EAR_BASE = 3000;      // + win.id：贴边耳朵
+var nextWinId = 1;
 
 var active = false;
 var switchOn = true;
@@ -37,6 +42,21 @@ var feedbackGenerator = null;
 var tickTimer = null;
 
 // ---------------- 基础工具 ----------------
+// 用 UIImageView 做所有可交互的透明捕获视图：只 hook UIImageView 的触摸方法，
+// 不再全局 hook UIApplication sendEvent:（之前会拖慢整个 SpringBoard 的滑动）。
+function makeCatcher(frame, tag) {
+  var V = C("UIImageView");
+  if (!V) return null;
+  var v = safe("catcher", function () { return V.alloc().initWithFrame_(frame); }, null);
+  if (!v) return null;
+  safe("catcherUI", function () {
+    v.setBackgroundColor_(clearColor());
+    v.setUserInteractionEnabled_(true);
+    v.setTag_(tag);
+    v.setContentMode_(1);
+  });
+  return v;
+}
 function C(name) {
   try { return cls(name); } catch (e) { return null; }
 }
@@ -150,41 +170,46 @@ function appDisplayName(bundle) {
   return bundle;
 }
 function iconFor(bundle) {
+  if (!bundle) return null;
   if (Object.prototype.hasOwnProperty.call(iconCache, bundle)) return iconCache[bundle];
   var img = null;
   safe("iconFor", function () {
-    var app = appObject(bundle);
-    var Icon = C("SBApplicationIcon");
-    if (app && Icon) {
-      img = Icon.alloc().initWithApplication_(app).generateIconImage_(1);
-    }
+    var UI = C("UIImage");
+    if (UI) img = UI.call("_applicationIconImageForBundleIdentifier:format:", bundle, 2);
   });
   iconCache[bundle] = img || null;
   return iconCache[bundle];
 }
-function makeAppTile(bundle, size, bg) {
-  var tile = uiView([0, 0, size, size], bg || rgb(0.16, 0.16, 0.18, 0.92), size * 0.26);
+function makeIconView(bundle, size, circular, fallbackText) {
+  var img = bundle ? iconFor(bundle) : null;
+  var corner = circular ? size / 2 : size * 0.225;
+  if (img) {
+    var iv = safe("makeIcon", function () {
+      var v = C("UIImageView").alloc().initWithFrame_([0, 0, size, size]);
+      v.setImage_(img);
+      v.setContentMode_(1);
+      v.setUserInteractionEnabled_(false);
+      v.layer().setCornerRadius_(corner);
+      v.layer().setMasksToBounds_(true);
+      v.setClipsToBounds_(true);
+      return v;
+    }, null);
+    if (iv) return iv;
+  }
+  var tile = uiView([0, 0, size, size], rgb(0.16, 0.16, 0.18, 0.94), corner);
   if (!tile) return null;
   safe("tileUI", function () { tile.setUserInteractionEnabled_(false); });
-  if (bundle) {
-    var img = iconFor(bundle);
-    if (img) {
-      var iv = safe("tileIV", function () {
-        var v = C("UIImageView").alloc().initWithFrame_([size * 0.1, size * 0.1, size * 0.8, size * 0.8]);
-        v.setImage_(img);
-        v.setContentMode_(1);
-        v.setUserInteractionEnabled_(false);
-        return v;
-      });
-      if (iv) safe("tileAdd", function () { tile.addSubview_(iv); });
-    } else {
-      var name = appDisplayName(bundle);
-      var ch = name && name.length ? name.charAt(0) : "?";
-      var lb = uiLabel([0, 0, size, size], ch, size * 0.44, white(0.96), 1);
-      if (lb) safe("tileAddL", function () { tile.addSubview_(lb); });
-    }
-  }
+  var name = fallbackText || (bundle ? appDisplayName(bundle) : "");
+  var ch = name && name.length ? name.charAt(0) : "?";
+  var lb = uiLabel([0, 0, size, size], ch, size * 0.42, white(0.96), 1);
+  if (lb) safe("tileAddL", function () { tile.addSubview_(lb); });
   return tile;
+}
+function makeAppTile(bundle, size, bg) {
+  return makeIconView(bundle, size, false, null);
+}
+function makeRoundIcon(bundle, size) {
+  return makeIconView(bundle, size, true, null);
 }
 function vibrate(style) {
   if (!P("haptics", true)) return;
@@ -211,13 +236,8 @@ function toast(text) {
 
 // ---------------- 预先准备：边角 / 底部触发区域 ----------------
 function createHit(frame, tag, kind, side) {
-  var v = uiView(frame, null, 0);
+  var v = makeCatcher(frame, tag);
   if (!v) return null;
-  safe("hit", function () {
-    v.setBackgroundColor_(clearColor());
-    v.setUserInteractionEnabled_(true);
-    v.setTag_(tag);
-  });
   if (!holder) return null;
   holder.addSubview_(v);
   var rec = { view: v, tag: tag, kind: kind, side: side, rect: frame };
@@ -229,8 +249,8 @@ function createHit(frame, tag, kind, side) {
 function buildCornerHits() {
   if (!holder || cornerHits.length) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
-  var R = 56, rad = 42, sideLen = 24;
-  var angles = [100, 112, 124, 136, 148, 160, 170];
+  var R = 56, rad = 42, sideLen = 22;
+  var angles = [104, 120, 136, 152, 166];
   for (var i = 0; i < angles.length; i++) {
     var a = angles[i] * Math.PI / 180;
     var px = R + rad * Math.cos(a);
@@ -243,7 +263,7 @@ function buildCornerHits() {
 }
 function updateBottomHits() {
   if (!holder) return;
-  var want = active && !!P("bottomSwipe", true);
+  var want = active && !!P("bottomSwipe", false);
   if (want && !bottomHits.length) {
     var sc = screenRect(), w = sc[2], h = sc[3];
     var bw = Math.round(w * 0.30);
@@ -266,7 +286,7 @@ function refreshHitsVisibility() {
     var on = h.side === "left" ? left : right;
     safe("hitVis", function () { h.view.setHidden_(!on); });
   }
-  var bottomOn = active && !!P("bottomSwipe", true);
+  var bottomOn = active && !!P("bottomSwipe", false);
   for (var j = 0; j < bottomHits.length; j++) {
     safe("hitVis", function () { bottomHits[j].view.setHidden_(!bottomOn); });
   }
@@ -278,12 +298,12 @@ function orderOverlays() {
     var w = windows[i];
     if (w.earView && w.mode === "docked") safe("orderEar", function () { holder.bringSubviewToFront_(w.earView); });
   }
-  if (fanState && fanState.overlay) safe("orderFan", function () { holder.bringSubviewToFront_(fanState.overlay); });
-  if (moreState && moreState.overlay) safe("orderMore", function () { holder.bringSubviewToFront_(moreState.overlay); });
-  if (menuState && menuState.overlay) safe("orderMenu", function () { holder.bringSubviewToFront_(menuState.overlay); });
   for (var j = 0; j < hitViews.length; j++) {
     safe("orderHit", function () { holder.bringSubviewToFront_(hitViews[j].view); });
   }
+  if (fanState && fanState.overlay) safe("orderFan", function () { holder.bringSubviewToFront_(fanState.overlay); });
+  if (moreState && moreState.overlay) safe("orderMore", function () { holder.bringSubviewToFront_(moreState.overlay); });
+  if (menuState && menuState.overlay) safe("orderMenu", function () { holder.bringSubviewToFront_(menuState.overlay); });
 }
 
 // ---------------- 宿主（MilkyWay 原生托管窗口） ----------------
@@ -317,11 +337,9 @@ function ensureHost() {
   if (!hd) return false;
   holder = hd;
   var sc = screenRect();
-  outsideView = uiView(sc, null, 0);
+  outsideView = makeCatcher(sc, TAG_OUTSIDE);
   if (outsideView) {
     safe("outsideSetup", function () {
-      outsideView.setBackgroundColor_(clearColor());
-      outsideView.setTag_(TAG_OUTSIDE);
       outsideView.setHidden_(true);
       holder.addSubview_(outsideView);
     });
@@ -384,10 +402,6 @@ function computeFrames(win) {
     full: [0, 0, w, h]
   };
 }
-function indicatorWidth(win, mode) {
-  if (mode === "full") return Math.min(120, Number(win.frame[2]) * 0.3);
-  return clamp(Number(win.frame[2]) * 0.36, 44, 96);
-}
 function applyFrame(win, f, mode, final) {
   if (!win) return;
   win.frame = [Number(f[0]), Number(f[1]), Number(f[2]), Number(f[3])];
@@ -395,66 +409,87 @@ function applyFrame(win, f, mode, final) {
     safe("winFrame", function () { win.wv.setFrame_(win.frame); });
   }
   if (win.indicator) {
-    var iw = indicatorWidth(win, mode);
-    var ih = 5;
-    var ix = (win.frame[2] - iw) / 2;
-    var iy = win.frame[3] - (mode === "full" ? 13 : 9);
-    safe("indFrame", function () {
-      win.indicator.setFrame_([ix, iy, iw, ih]);
-      win.indicator.setHidden_(mode === "mini");
-    });
+    var indHide = (mode === "mini");
+    if (win.indHidden !== indHide) {
+      win.indHidden = indHide;
+      safe("indVis", function () { win.indicator.setHidden_(indHide); });
+    }
+  }
+  if (win.miniOverlay) {
+    var miniHide = (mode !== "mini");
+    if (win.miniHidden !== miniHide) {
+      win.miniHidden = miniHide;
+      safe("miniVis", function () { win.miniOverlay.setHidden_(miniHide); });
+    }
   }
   var radius = mode === "mini" ? 20 : (mode === "full" ? 0 : 26);
-  safe("winRadius", function () { win.wv.layer().setCornerRadius_(radius); });
+  if (win.appliedRadius !== radius) {
+    win.appliedRadius = radius;
+    safe("winRadius", function () { win.wv.layer().setCornerRadius_(radius); });
+  }
   if (final) {
-    safe("winLayout", function () { win.wv.setNeedsLayout(); win.wv.layoutIfNeeded(); });
-  } else {
-    safe("winNeedsLayout", function () { win.wv.setNeedsLayout(); });
+    if (win.indicator) {
+      safe("indFrame", function () {
+        win.indicator.setFrame_([(win.frame[2] - 120) / 2, win.frame[3] - 30, 120, 30]);
+      });
+    }
+    if (win.miniOverlay) {
+      safe("miniFrame", function () { win.miniOverlay.setFrame_([0, 0, win.frame[2], win.frame[3]]); });
+    }
+    safe("winLayout", function () { win.wv.layoutIfNeeded(); });
   }
 }
 function stopAnim(win) {
-  if (win && win.animStop) {
+  if (!win) return;
+  if (win.animStop) {
     try { win.animStop(); } catch (e) {}
     win.animStop = null;
   }
+  if (win.wv) safe("animRemove", function () { win.wv.layer().removeAnimationForKey_("meizu.win"); });
 }
+// 原生 Core Animation 弹簧：把窗口最终 frame 先设好，再用 layer transform 从起始矩形弹簧到最终矩形，
+// 不再用 JS 定时器每帧调 SpringBoard。
 function animateWin(win, to, mode, done) {
   if (!win) return;
   stopAnim(win);
   var from = win.frame.slice();
-  var t0 = Date.now();
-  var omega = 20, zeta = 0.86, wd = omega * Math.sqrt(1 - zeta * zeta);
-  var maxT = 0.56;
-  var stop = every(1 / 45, function () {
-    if (!active || windows.indexOf(win) < 0) { try { stop(); } catch (e) {} return; }
-    var t = (Date.now() - t0) / 1000;
-    if (t >= maxT) {
-      try { stop(); } catch (e) {}
-      win.animStop = null;
-      applyFrame(win, to, mode, true);
-      if (done) done();
-      return;
-    }
-    var s = 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
-    var f = [
-      from[0] + (to[0] - from[0]) * s,
-      from[1] + (to[1] - from[1]) * s,
-      from[2] + (to[2] - from[2]) * s,
-      from[3] + (to[3] - from[3]) * s
-    ];
-    applyFrame(win, f, mode, false);
+  applyFrame(win, to, mode, true);
+  var fw = to[2], fh = to[3];
+  if (!(fw > 0 && fh > 0)) { if (done) done(); return; }
+  var sx = from[2] / fw, sy = from[3] / fh;
+  var tx = (from[0] + from[2] / 2) - (to[0] + to[2] / 2);
+  var ty = (from[1] + from[3] / 2) - (to[1] + to[3] / 2);
+  if (Math.abs(sx - 1) < 0.002 && Math.abs(sy - 1) < 0.002 && Math.abs(tx) < 0.5 && Math.abs(ty) < 0.5) {
+    if (done) done();
+    return;
+  }
+  safe("winAnim", function () {
+    var NSValue = C("NSValue"), CASpring = C("CASpringAnimation");
+    if (!NSValue || !CASpring) return;
+    var fromVal = NSValue.valueWithCGAffineTransform_([sx, 0, 0, sy, tx, ty]);
+    var toVal = NSValue.valueWithCGAffineTransform_([1, 0, 0, 1, 0, 0]);
+    var anim = CASpring.animationWithKeyPath_("transform");
+    anim.setDamping_(27);
+    anim.setStiffness_(250);
+    anim.setMass_(1);
+    anim.setInitialVelocity_(0);
+    anim.setDuration_(0.5);
+    anim.setFromValue_(fromVal);
+    anim.setToValue_(toVal);
+    win.wv.layer().addAnimation_forKey_(anim, "meizu.win");
   });
-  win.animStop = stop;
+  if (done) done();
 }
 
 // ---------------- 贴边耳朵 ----------------
 function ensureEar(win) {
   if (win.earView) return;
-  var ear = uiView([0, 0, 32, 64], rgb(0.12, 0.12, 0.15, 0.90), 16);
+  var ear = makeCatcher([0, 0, 32, 64], TAG_EAR_BASE + win.id);
   if (!ear) return;
   safe("earSetup", function () {
-    ear.setTag_(TAG_EAR);
-    ear.setUserInteractionEnabled_(true);
+    ear.setBackgroundColor_(rgb(0.12, 0.12, 0.15, 0.90));
+    ear.layer().setCornerRadius_(16);
+    ear.layer().setMasksToBounds_(true);
     ear.layer().setBorderWidth_(0.8);
     ear.layer().setBorderColor_(white(0.25).CGColor());
   });
@@ -512,8 +547,9 @@ function setMode(win, mode, animate, done) {
   if (!holder) return;
   var oldMode = win.mode;
   if (oldMode === mode) {
-    if (!animate) { var f0 = updateWindowFrameForMode(win, mode); applyFrame(win, f0, mode, true); }
-    if (done) done();
+    var f0 = updateWindowFrameForMode(win, mode);
+    if (animate) animateWin(win, f0, mode, done);
+    else { applyFrame(win, f0, mode, true); if (done) done(); }
     return;
   }
   if (oldMode === "mini") win.miniPos = [win.frame[0], win.frame[1]];
@@ -602,17 +638,15 @@ function createWin(bundle, scene, initialMode, origin) {
     safe("fg", function () { C("MWSceneHelper").setSceneForeground_foreground_(scene, true); });
 
     stripWindowChrome(wv);
-    var ind = uiView([0, 0, 40, 5], white(0.88), 2.5);
-    if (ind) {
-      safe("indSetup", function () { ind.setUserInteractionEnabled_(false); });
-      wv.addSubview_(ind);
-    }
+    var winId = nextWinId++;
     var win = {
+      id: winId,
       bundle: bundle,
       scene: scene,
       wv: wv,
       content: content,
-      indicator: ind,
+      indicator: null,
+      miniOverlay: null,
       mode: initialMode || "normal",
       frame: [0, 0, 0, 0],
       aspect: aspectOf(scene),
@@ -624,8 +658,33 @@ function createWin(bundle, scene, initialMode, origin) {
       earRect: null,
       dockSide: null,
       lastTapAt: 0,
-      animStop: null
+      animStop: null,
+      appliedRadius: null
     };
+    // 底部指示条：120x30 的可触摸透明区域，里面是 76x5 的小胶囊
+    var ind = makeCatcher([0, 0, 120, 30], TAG_IND_BASE + winId);
+    if (ind) {
+      safe("indSetup", function () {
+        ind.setAutoresizingMask_(13); // left | right | top 可伸缩 → 始终贴底居中
+        var pill = uiView([22, 25, 76, 5], white(0.90), 2.5);
+        if (pill) {
+          pill.setUserInteractionEnabled_(false);
+          ind.addSubview_(pill);
+        }
+      });
+      wv.addSubview_(ind);
+      win.indicator = ind;
+    }
+    // 迷你窗整窗触控层：盖住托管画面，接管拖动 / 单击 / 双击 / 长按
+    var ov = makeCatcher([0, 0, 1, 1], TAG_MINI_BASE + winId);
+    if (ov) {
+      safe("miniSetup", function () {
+        ov.setAutoresizingMask_(63); // 全方向自适应填满窗口
+        ov.setHidden_(true);
+      });
+      wv.addSubview_(ov);
+      win.miniOverlay = ov;
+    }
     var frameSet = computeFrames(win);
     var finalFrame = frameSet[win.mode] || frameSet.normal;
     windows.push(win);
@@ -763,43 +822,47 @@ function frontmostBundle() {
 function getAllApps() {
   if (allAppsCache) return allAppsCache;
   var res = [], seen = {};
-  safe("list1", function () {
-    var WS = C("LSApplicationWorkspace");
-    if (!WS) return;
-    var ws = WS.defaultWorkspace();
-    var list = toArray(ws.allInstalledApplications());
+  // SBApplicationController 的对象方法在 jinsb 2.0 / iOS 27 已验证可用
+  safe("list0", function () {
+    var ctrl = C("SBApplicationController");
+    if (!ctrl) return;
+    var list = toArray(ctrl.sharedInstance().allApplications());
     for (var i = 0; i < list.length; i++) {
       try {
-        var p = list[i];
-        var type = safe("appType", function () { return String(p.applicationType()); }, "");
-        if (type && type !== "User") continue;
-        var id = safe("appId", function () { return String(p.applicationIdentifier()); }, "");
-        if (!id || id === "com.apple.springboard" || seen[id]) continue;
-        var nm = safe("appName", function () { return String(p.localizedName()); }, id);
+        var a = list[i];
+        var id = safe("appId0", function () { return String(a.bundleIdentifier()); }, "");
+        if (!id || id === "null" || id === "undefined" || id === "com.apple.springboard" || seen[id]) continue;
+        var nm = safe("appName0", function () { return String(a.displayName()); }, id);
+        if (!nm || nm === "null" || nm === "undefined") nm = id;
         seen[id] = true;
-        res.push({ id: id, name: nm || id });
+        res.push({ id: id, name: nm });
       } catch (e) {}
     }
   });
   if (!res.length) {
-    safe("list2", function () {
-      var ctrl = C("SBApplicationController");
-      if (!ctrl) return;
-      var list = toArray(ctrl.sharedInstance().allApplications());
+    safe("list1", function () {
+      var WS = C("LSApplicationWorkspace");
+      if (!WS) return;
+      var ws = WS.defaultWorkspace();
+      var list = toArray(ws.allInstalledApplications());
       for (var i = 0; i < list.length; i++) {
         try {
-          var a = list[i];
-          var id = String(a.bundleIdentifier());
-          if (!id || id === "com.apple.springboard" || id.indexOf("com.apple.") === 0 || seen[id]) continue;
-          var nm = safe("appName2", function () { return String(a.displayName()); }, id);
+          var p = list[i];
+          var type = safe("appType", function () { return String(p.applicationType()); }, "");
+          if (type && type !== "User") continue;
+          var id = safe("appId", function () { return String(p.applicationIdentifier()); }, "");
+          if (!id || id === "null" || id === "undefined" || id === "com.apple.springboard" || seen[id]) continue;
+          var nm = safe("appName", function () { return String(p.localizedName()); }, id);
+          if (!nm || nm === "null" || nm === "undefined") nm = id;
           seen[id] = true;
-          res.push({ id: id, name: nm || id });
+          res.push({ id: id, name: nm });
         } catch (e) {}
       }
     });
   }
   res.sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
   allAppsCache = res;
+  safe("listLog", function () { log("[魅族小窗] 应用列表 " + res.length + " 个" + (res.length ? "，首个 " + res[0].id : "")); });
   return res;
 }
 function renderMorePanel() {
@@ -883,10 +946,9 @@ function openMorePanel() {
   hideFan(); hideMenu();
   var apps = getAllApps();
   var sc = screenRect(), w = sc[2], h = sc[3];
-  var overlay = uiView(sc, black(0.42), 0);
+  var overlay = makeCatcher(sc, TAG_MORE);
   if (!overlay) return;
-  overlay.setTag_(998);
-  safe("moreOverlayUI", function () { overlay.setUserInteractionEnabled_(true); });
+  safe("moreOverlayUI", function () { overlay.setBackgroundColor_(black(0.42)); });
   var cw = Math.min(w - 24, 366);
   var ch = Math.min(h - 150, 556);
   var cx = Math.round((w - cw) / 2);
@@ -949,20 +1011,27 @@ function showFan(side) {
     var rad = ang * Math.PI / 180;
     var cxp = pivotX + (side === "left" ? 1 : -1) * R * Math.cos(rad);
     var cyp = pivotY - R * Math.sin(rad);
-    var sz = 46;
-    var tile = makeAppTile(items[i].more ? "" : items[i].bundle, sz, rgb(0.15, 0.15, 0.18, 0.96));
+    var sz = 50;
+    var tile;
+    if (items[i].more) {
+      tile = uiView([0, 0, sz, sz], rgb(0.16, 0.16, 0.19, 0.95), sz / 2);
+      if (tile) {
+        tile.setUserInteractionEnabled_(false);
+        tile.addSubview_(uiLabel([0, 0, sz, sz], "更多", 13, white(0.95), 1));
+      }
+    } else {
+      tile = makeRoundIcon(items[i].bundle, sz);
+    }
     if (!tile) continue;
     safe("fanTileUI", function () {
       tile.setUserInteractionEnabled_(false);
-      tile.layer().setBorderWidth_(0.8);
-      tile.layer().setBorderColor_(white(0.22).CGColor());
-      tile.setTransform_([0.25, 0, 0, 0.25, 0, 0]);
-      tile.setAlpha_(0);
+      // 原生淡入，不做 JS 逐帧动画
+      var anim = C("CABasicAnimation").animationWithKeyPath_("opacity");
+      anim.setFromValue_(0);
+      anim.setToValue_(1);
+      anim.setDuration_(0.18);
+      tile.layer().addAnimation_forKey_(anim, "fanFade");
     });
-    if (items[i].more) {
-      var dot = uiLabel([0, 0, sz, sz], "更多", 13, white(0.95), 1);
-      if (dot) tile.addSubview_(dot);
-    }
     setFrameSafe(tile, [cxp - sz / 2, cyp - sz / 2, sz, sz]);
     safe("fanAdd", function () { overlay.addSubview_(tile); });
     cells.push({
@@ -975,40 +1044,11 @@ function showFan(side) {
   orderOverlays();
   fanState = {
     overlay: overlay, side: side, items: items, cells: cells, selected: -1,
-    pivot: [pivotX, pivotY], label: label, t0: Date.now(), stop: null, scale: 0.25
+    pivot: [pivotX, pivotY], label: label
   };
-  var st = fanState;
-  var stop = every(1 / 60, function () {
-    if (!fanState || fanState !== st) { try { stop(); } catch (e) {} return; }
-    var t = (Date.now() - st.t0) / 1000;
-    var p;
-    if (t >= 0.30) {
-      try { stop(); } catch (e) {}
-      st.stop = null;
-      p = 1;
-    } else {
-      var tt = t / 0.30;
-      var c1 = 1.70158, c3 = c1 + 1;
-      p = 1 + c3 * Math.pow(tt - 1, 3) + c1 * Math.pow(tt - 1, 2);
-    }
-    st.scale = p;
-    for (var i = 0; i < st.cells.length; i++) {
-      var c = st.cells[i];
-      if (!c || !c.view) continue;
-      var target = c.selected ? 1.16 : 1.0;
-      var sMain = Math.max(0.01, p * target);
-      safe("fanAnim", function () {
-        c.view.setTransform_([sMain, 0, 0, sMain, 0, 0]);
-        c.view.setAlpha_(t >= 0.30 ? 1 : Math.min(1, Math.max(0, t / 0.14)));
-      });
-    }
-    if (t >= 0.30) st.scale = 1;
-  });
-  st.stop = stop;
 }
 function hideFan() {
   if (!fanState) return;
-  if (fanState.stop) { try { fanState.stop(); } catch (e) {} }
   removeView(fanState.overlay);
   fanState = null;
 }
@@ -1033,11 +1073,16 @@ function updateFanSelection(px, py, g) {
   }
   if (g) g.selected = idx;
   if (st.selected === idx) return;
+  var prevIdx = st.selected;
   st.selected = idx;
-  for (var i = 0; i < st.cells.length; i++) {
-    var c = st.cells[i];
-    c.selected = i === idx;
+  // 只改旧高亮和新高亮两个图标，减少跨进程调用
+  if (prevIdx >= 0 && st.cells[prevIdx] && st.cells[prevIdx].view) {
+    safe("fanUnsel", function () { st.cells[prevIdx].view.setTransform_([1, 0, 0, 1, 0, 0]); });
   }
+  if (idx >= 0 && st.cells[idx] && st.cells[idx].view) {
+    safe("fanSel", function () { st.cells[idx].view.setTransform_([1.16, 0, 0, 1.16, 0, 0]); });
+  }
+  for (var i = 0; i < st.cells.length; i++) st.cells[i].selected = i === idx;
   if (st.label) {
     var txt = "";
     if (idx >= 0 && st.cells[idx]) txt = st.cells[idx].item.more ? "更多应用" : st.cells[idx].item.name;
@@ -1060,9 +1105,8 @@ function showMiniMenu(win) {
   var x = clamp(Math.round(win.frame[0] + win.frame[2] / 2 - mw / 2), 10, w - mw - 10);
   var yBelow = win.frame[1] + win.frame[3] + 10;
   var y = yBelow + mh <= h - 60 ? yBelow : Math.max(60, win.frame[1] - mh - 10);
-  var overlay = uiView(sc, null, 0);
+  var overlay = makeCatcher(sc, TAG_MENU);
   if (!overlay) return;
-  safe("menuOverlay", function () { overlay.setUserInteractionEnabled_(true); });
   var card = uiView([x, y, mw, mh], rgb(0.11, 0.11, 0.14, 0.97), 24);
   if (!card) { removeView(overlay); return; }
   safe("menuCard", function () { card.setUserInteractionEnabled_(false); });
@@ -1098,9 +1142,6 @@ function showMiniMenu(win) {
 }
 
 // ---------------- 触摸状态机 ----------------
-function touchKey(t) {
-  try { return "k" + Number(t.hash()); } catch (e) { return null; }
-}
 function pointOf(t) {
   try {
     var p = t.locationInView_(holder);
@@ -1108,41 +1149,42 @@ function pointOf(t) {
   } catch (e) {}
   return null;
 }
-function indicatorHit(win, x, y) {
-  if (!win || win.mode === "mini" || win.mode === "docked") return false;
-  var iw = indicatorWidth(win, win.mode);
-  var cx = win.frame[0] + win.frame[2] / 2;
-  var top = win.frame[1] + win.frame[3] - 34;
-  var half = Math.max(iw / 2 + 18, 56);
-  return x >= cx - half && x <= cx + half && y >= top && y <= win.frame[1] + win.frame[3] + 4;
-}
-function topWindowAt(x, y) {
-  for (var i = windows.length - 1; i >= 0; i--) {
-    var w = windows[i];
-    if (w.mode === "docked") continue;
-    if (pointIn(w.frame, x, y)) return w;
+function pointInCatcher(tag, t, view) {
+  if (tag === TAG_MORE || tag === TAG_MENU) {
+    try {
+      var q = t.locationInView_(view);
+      if (q && q.length >= 2) return [Number(q[0]), Number(q[1])];
+    } catch (e) {}
   }
+  return pointOf(t);
+}
+function firstTouch(touches) {
+  if (!touches) return null;
+  try {
+    var t = touches.anyObject();
+    if (t) return t;
+  } catch (e) {}
+  try {
+    var a = toArray(touches);
+    if (a && a.length) return a[0];
+  } catch (e) {}
   return null;
 }
-function findDockedEar(x, y) {
-  for (var i = windows.length - 1; i >= 0; i--) {
-    var w = windows[i];
-    if (w.mode === "docked" && w.earRect && pointIn(w.earRect, x, y)) return w;
-  }
+function findWinById(id) {
+  for (var i = 0; i < windows.length; i++) if (windows[i].id === id) return windows[i];
   return null;
 }
-function beginTouch(t, x, y, tag) {
-  var key = touchKey(t);
+function beginTouchAt(tag, x, y) {
   // 1. 迷你窗长按菜单 / 应用列表优先（模态）
   if (menuState) {
-    gesture = { type: "menu", key: key, start: [x, y], last: [x, y], moved: false };
+    gesture = { type: "menu", viewTag: tag, start: [x, y], last: [x, y], moved: false };
     return true;
   }
   if (moreState) {
-    gesture = { type: "panel", key: key, start: [x, y], last: [x, y], moved: false };
+    gesture = { type: "panel", viewTag: tag, start: [x, y], last: [x, y], moved: false };
     return true;
   }
-  // 2. 边角 / 底部触发区（位于最上层，优先于窗口内容）
+  // 2. 边角 / 底部触发区
   var isCornerTag = tag === TAG_CORNER_L || tag === TAG_CORNER_R;
   var isBottomTag = tag === TAG_BOTTOM_L || tag === TAG_BOTTOM_R;
   if (isCornerTag || isBottomTag) {
@@ -1152,68 +1194,63 @@ function beginTouch(t, x, y, tag) {
       if (!cornerOn) return false;
     }
     gesture = {
-      type: "corner", key: key, start: [x, y], last: [x, y],
+      type: "corner", viewTag: tag, start: [x, y], last: [x, y],
       side: side, fromBottom: isBottomTag,
       canFan: !isBottomTag && (side === "left" ? !!P("cornerLeft", true) : !!P("cornerRight", true)),
-      canBottom: !!P("bottomSwipe", true),
+      canBottom: !!P("bottomSwipe", false),
       moved: false, mode: "none", fanShown: false, reachedTop: false,
       selected: -1, startTime: Date.now()
     };
     return true;
   }
   // 3. 贴边耳朵
-  var earWin = null;
-  if (tag === TAG_EAR) earWin = findDockedEar(x, y);
-  if (!earWin && windows.length) {
-    for (var i = 0; i < windows.length; i++) {
-      if (windows[i].mode === "docked" && windows[i].earRect && pointIn(windows[i].earRect, x, y)) { earWin = windows[i]; break; }
-    }
-  }
-  if (earWin) {
-    gesture = { type: "ear", key: key, win: earWin, start: [x, y], last: [x, y], moved: false, startTime: Date.now() };
+  if (tag >= TAG_EAR_BASE && tag < TAG_EAR_BASE + 1000) {
+    var ew = findWinById(tag - TAG_EAR_BASE);
+    if (!ew) return false;
+    gesture = { type: "ear", viewTag: tag, win: ew, start: [x, y], last: [x, y], moved: false, startTime: Date.now() };
     return true;
   }
-  // 4. 窗口
-  var w = topWindowAt(x, y);
-  if (w) {
-    if (w.mode === "mini") {
-      bringWindowToFront(w);
-      gesture = {
-        type: "mini", key: key, win: w, start: [x, y], last: [x, y],
-        startFrame: w.frame.slice(), startTime: Date.now(), moved: false,
-        longPressed: false, outSide: null
-      };
-      var g = gesture;
-      after(0.48, function () {
-        if (gesture === g && gesture.type === "mini" && !g.moved && !g.longPressed) {
-          g.longPressed = true;
-          vibrate(2);
-          showMiniMenu(g.win);
-        }
-      });
+  // 4. 底部指示条（普通窗 / 全屏窗）
+  if (tag >= TAG_IND_BASE && tag < TAG_IND_BASE + 1000) {
+    var iw = findWinById(tag - TAG_IND_BASE);
+    if (!iw) return false;
+    bringWindowToFront(iw);
+    gesture = {
+      type: "indicator", viewTag: tag, win: iw, start: [x, y], last: [x, y],
+      startFrame: iw.frame.slice(), startTime: Date.now(), moved: false,
+      dir: null, previewMode: null
+    };
+    return true;
+  }
+  // 5. 迷你窗整窗触控层
+  if (tag >= TAG_MINI_BASE && tag < TAG_MINI_BASE + 1000) {
+    var mw = findWinById(tag - TAG_MINI_BASE);
+    if (!mw) return false;
+    bringWindowToFront(mw);
+    gesture = {
+      type: "mini", viewTag: tag, win: mw, start: [x, y], last: [x, y],
+      startFrame: mw.frame.slice(), startTime: Date.now(), moved: false,
+      longPressed: false, outSide: null
+    };
+    var g = gesture;
+    after(0.48, function () {
+      if (gesture === g && gesture.type === "mini" && !g.moved && !g.longPressed) {
+        g.longPressed = true;
+        vibrate(2);
+        showMiniMenu(g.win);
+      }
+    });
+    return true;
+  }
+  // 6. 窗外点击
+  if (tag === TAG_OUTSIDE) {
+    if (windows.length && String(P("outsideTap", "双击关闭")) !== "不关闭") {
+      gesture = { type: "outside", viewTag: tag, start: [x, y], last: [x, y], moved: false, startTime: Date.now() };
       return true;
     }
-    if (indicatorHit(w, x, y)) {
-      bringWindowToFront(w);
-      gesture = {
-        type: "indicator", key: key, win: w, start: [x, y], last: [x, y],
-        startFrame: w.frame.slice(), startTime: Date.now(), moved: false,
-        dir: null, previewMode: null
-      };
-      return true;
-    }
-    // 普通/全屏窗口内容：放行给应用
     return false;
   }
-  // 5. 窗外点击（outsideView 已铺满；不在窗口内即算窗外）
-  if (windows.length && String(P("outsideTap", "双击关闭")) !== "不关闭") {
-    gesture = { type: "outside", key: key, start: [x, y], last: [x, y], moved: false, startTime: Date.now() };
-    return true;
-  }
   return false;
-}
-function currentTouchKeyMatches(t, g) {
-  return g && touchKey(t) === g.key;
 }
 function finishOutside() {
   var pref = String(P("outsideTap", "双击关闭"));
@@ -1304,7 +1341,7 @@ function moveMini(g, x, y, phase) {
   var win = g.win;
   if (!win || windows.indexOf(win) < 0) return;
   var dx = x - g.start[0], dy = y - g.start[1];
-  if (!g.moved && Math.sqrt(dx * dx + dy * dy) > 8) { g.moved = true; win.lastTapAt = 0; }
+  if (!g.moved && Math.sqrt(dx * dx + dy * dy) > 14) { g.moved = true; win.lastTapAt = 0; }
   if (phase === 3 || phase === 4 || phase === 5) {
     if (g.longPressed) { if (menuState && menuState.win === win) { /* 菜单保持打开 */ } return; }
     if (!g.moved) {
@@ -1469,107 +1506,109 @@ function finishPanelTouch(g, x, y, phase) {
   if (phase !== 3 || g.moved) return;
   if (!moreState) return;
   var s = moreState;
-  if (s.closeRect && pointIn(s.closeRect, x, y)) { hideMorePanel(); return; }
+  if (s.closeRect && pointIn(s.closeRect, x, y)) {
+    safe("panelLog", function () { log("[魅族小窗] 面板：关闭按钮"); });
+    hideMorePanel();
+    return;
+  }
   if (s.prevRect && pointIn(s.prevRect, x, y)) { s.page = Math.max(0, s.page - 1); renderMorePanel(); return; }
   if (s.nextRect && pointIn(s.nextRect, x, y)) { s.page = s.page + 1; renderMorePanel(); return; }
   for (var i = 0; i < s.cells.length; i++) {
     var c = s.cells[i];
     if (pointIn(c.rect, x, y)) {
+      safe("panelLog", function () { log("[魅族小窗] 面板选择 " + c.id); });
       var center = [c.rect[0] + c.rect[2] / 2, c.rect[1] + c.rect[3] / 2];
       hideMorePanel();
       openAppInWindow(c.id, "normal", center);
       return;
     }
   }
-  if (!pointIn(s.cardRect, x, y)) { hideMorePanel(); return; }
+  if (!pointIn(s.cardRect, x, y)) {
+    safe("panelLog", function () {
+      log("[魅族小窗] 面板点外侧 " + Math.round(x) + "," + Math.round(y) + " 卡片 " + Math.round(s.cardRect[0]) + "," + Math.round(s.cardRect[1]) + "," + Math.round(s.cardRect[2]) + "," + Math.round(s.cardRect[3]));
+    });
+    hideMorePanel();
+    return;
+  }
 }
 
-function handleEvent(event) {
+// 只处理落在我们自己捕获视图上的触摸（UIImageView 子类 hook）。
+// 不再 hook UIApplication sendEvent:，其它 App/桌面滑动完全不经过 JS。
+function handleResponderTouch(tag, phase, touches, view) {
   if (!active) return false;
-  var touches = [];
-  try {
-    var raw = event.allTouches();
-    if (raw) {
-      var all = raw.allObjects();
-      touches = toArray(all);
-    }
-  } catch (e) { return false; }
-  if (!touches.length) return false;
-
-  if (gesture) {
-    var g = gesture;
-    var t = null;
-    for (var i = 0; i < touches.length; i++) {
-      if (currentTouchKeyMatches(touches[i], g)) { t = touches[i]; break; }
-    }
-    if (!t) return true; // 吞掉额外手指，保持手势稳定
-    var phase = 0;
-    try { phase = Number(t.phase()); } catch (e) {}
-    var p = pointOf(t);
-    if (!p) p = g.last || g.start;
-    g.last = p;
-    if (g.type === "indicator") moveIndicator(g, p[0], p[1], phase);
-    else if (g.type === "mini") moveMini(g, p[0], p[1], phase);
-    else if (g.type === "corner") moveCorner(g, p[0], p[1], phase);
-    else if (g.type === "ear") moveEar(g, p[0], p[1], phase);
-    else if (g.type === "outside") {
-      var dx = p[0] - g.start[0], dy = p[1] - g.start[1];
-      if (Math.sqrt(dx * dx + dy * dy) > 12) g.moved = true;
-      if (phase === 3 && !g.moved) finishOutside();
-    } else if (g.type === "menu") {
-      var mdx = p[0] - g.start[0], mdy = p[1] - g.start[1];
-      if (Math.sqrt(mdx * mdx + mdy * mdy) > 12) g.moved = true;
-      finishMenuTouch(g, p[0], p[1], phase);
-    } else if (g.type === "panel") {
-      var pdx = p[0] - g.start[0], pdy = p[1] - g.start[1];
-      if (Math.sqrt(pdx * pdx + pdy * pdy) > 12) g.moved = true;
-      finishPanelTouch(g, p[0], p[1], phase);
-    }
-    if (phase === 3 || phase === 4 || phase === 5) {
-      var wasMini = g.type === "mini";
-      var wasCorner = g.type === "corner";
-      if (gesture === g) gesture = null;
-      if (wasCorner && phase === 4) hideFan();
-      if (wasMini && phase === 4 && g.moved && g.win && windows.indexOf(g.win) >= 0) {
-        // 取消拖动，回到起点
-        g.win.miniPos = [g.startFrame[0], g.startFrame[1]];
-        animateWin(g.win, g.startFrame, "mini", null);
-      }
-    }
-    return true;
+  if (phase === 0) {
+    if (gesture) return true;
+    if (!tag) return false;
+    var t0 = firstTouch(touches);
+    if (!t0) return false;
+    var p0 = pointInCatcher(tag, t0, view);
+    if (!p0) return false;
+    return beginTouchAt(tag, p0[0], p0[1]);
   }
-
-  // 无活动手势：找 Began 的触摸
-  for (var j = 0; j < touches.length; j++) {
-    var tt = touches[j];
-    var ph = 0;
-    try { ph = Number(tt.phase()); } catch (e) {}
-    if (ph !== 0) continue;
-    var view = null;
-    try { view = tt.view(); } catch (e) {}
-    var tag = 0;
-    try { tag = view ? Number(view.tag()) : 0; } catch (e) {}
-    var pt = pointOf(tt);
-    if (!pt) return false;
-    var claimed = beginTouch(tt, pt[0], pt[1], tag);
-    return claimed;
+  var g = gesture;
+  if (!g) return false;
+  if (g.viewTag !== undefined && g.viewTag !== tag) return false;
+  var touch = firstTouch(touches);
+  var p = touch ? pointInCatcher(tag, touch, view) : null;
+  if (!p) p = g.last || g.start;
+  g.last = p;
+  if (g.type === "indicator") moveIndicator(g, p[0], p[1], phase);
+  else if (g.type === "mini") moveMini(g, p[0], p[1], phase);
+  else if (g.type === "corner") moveCorner(g, p[0], p[1], phase);
+  else if (g.type === "ear") moveEar(g, p[0], p[1], phase);
+  else if (g.type === "outside") {
+    var dx = p[0] - g.start[0], dy = p[1] - g.start[1];
+    if (Math.sqrt(dx * dx + dy * dy) > 24) g.moved = true;
+    if (phase === 3 && !g.moved) finishOutside();
+  } else if (g.type === "menu") {
+    var mdx = p[0] - g.start[0], mdy = p[1] - g.start[1];
+    if (Math.sqrt(mdx * mdx + mdy * mdy) > 24) g.moved = true;
+    finishMenuTouch(g, p[0], p[1], phase);
+  } else if (g.type === "panel") {
+    var pdx = p[0] - g.start[0], pdy = p[1] - g.start[1];
+    if (Math.sqrt(pdx * pdx + pdy * pdy) > 24) g.moved = true;
+    finishPanelTouch(g, p[0], p[1], phase);
   }
-  return false;
+  if (phase === 3 || phase === 4) {
+    var wasMini = g.type === "mini";
+    var wasCorner = g.type === "corner";
+    if (gesture === g) gesture = null;
+    if (wasCorner && phase === 4) hideFan();
+    if (wasMini && phase === 4 && g.moved && g.win && windows.indexOf(g.win) >= 0) {
+      g.win.miniPos = [g.startFrame[0], g.startFrame[1]];
+      animateWin(g.win, g.startFrame, "mini", null);
+    }
+  }
+  return true;
 }
-
-// 全局事件钩子：抢在 SpringBoard 分发之前处理手势；未接管的事件原样放行。
-hook("UIApplication", "sendEvent:", function (self, orig, event) {
-  if (!active) { orig(event); return; }
-  var swallow = false;
-  try {
-    if (event && Number(event.type()) !== 0) { orig(event); return; }
-    swallow = handleEvent(event);
-  } catch (e) {
-    noteErr("sendEvent", e);
-    swallow = true;
+function installTouchHooks() {
+  var defs = [
+    ["touchesBegan:withEvent:", 0],
+    ["touchesMoved:withEvent:", 1],
+    ["touchesEnded:withEvent:", 3],
+    ["touchesCancelled:withEvent:", 4]
+  ];
+  var okCount = 0;
+  for (var i = 0; i < defs.length; i++) {
+    (function (sel, phase) {
+      var ok = false;
+      try {
+        ok = hook("UIImageView", sel, function (self, orig, touches, event) {
+          if (!active) { orig(touches, event); return; }
+          var tag = 0;
+          try { tag = Number(self.tag()); } catch (e) {}
+          var handled = false;
+          try { handled = handleResponderTouch(tag, phase, touches, self); }
+          catch (e) { noteErr("touch", e); handled = false; }
+          if (!handled) orig(touches, event);
+        });
+      } catch (e) { noteErr("touchHook", e); }
+      if (ok) okCount++;
+    })(defs[i][0], defs[i][1]);
   }
-  if (!swallow) orig(event);
-});
+  safe("hookLog", function () { log("[魅族小窗] 触控钩子 " + okCount + "/4"); });
+}
+installTouchHooks();
 
 // ---------------- 开关 & 设置变化 ----------------
 function applyActive(fromPrefs) {
@@ -1610,11 +1649,7 @@ function tick() {
       refreshHitsVisibility();
       orderOverlays();
     }
-    return;
   }
-  // 让触发区保持在最上层（MilkyWay 可能新加了窗口）
-  orderOverlays();
-  // 宿主窗口没变则不需要别的
 }
 
 onSwitch(function (on) {

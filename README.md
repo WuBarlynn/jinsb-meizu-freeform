@@ -51,7 +51,7 @@ https://wubarlynn.github.io/jinsb-meizu-freeform/
 | outsideTap | 双击关闭 | 单击关闭 / 双击关闭 / 不关闭 |
 | bubbleSize | 中 | 迷你窗默认尺寸 小 / 中 / 大 |
 | downSwipeAction | 全屏 | 普通窗指示条下滑：全屏 或 关闭小窗 |
-| bottomSwipe | 开 | 底部上滑到顶→迷你窗（实验，触发区避开底部中间 Home 条） |
+| bottomSwipe | 关 | 底部上滑到顶→迷你窗（实验；默认关闭，避免抢占底部 Home 条/系统手势） |
 | haptics | 开 | 触感反馈 |
 
 ## 已知限制
@@ -90,10 +90,15 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 实现说明
 
-- 手势入口是 jinsb 脚本的 `hook("UIApplication", "sendEvent:", …)` + 挂在 MilkyWay passthrough window 上的透明触发区；
-- 打开 App 时用 `MWSceneHelper.getFBScene_` / `createLayerHostView_` 取得 FBScene 的层托管视图，再包进 `MWWindowView`；
-- 窗口形态通过修改 `MWWindowView` 的 frame 与圆角实现，弹簧用 45Hz 定时器按 `dampingRatio≈0.86` 计算，未使用 Blocks；
-- 脚本只使用 jinsb 旧版脚本 API（`cls` / `hook` / `after` / `every` / `pref` / `onPrefs` / `onSwitch` / `log`），兼容 jinsb 1.0.11 与更新版本。
+- 所有可交互区域（边角/底部触发区、窗外遮罩、指示条、迷你窗触控层、耳朵、面板/菜单遮罩）都是透明 `UIImageView` 捕获视图；只 hook `UIImageView` 的 `touchesBegan/Moved/Ended/Cancelled`。不 hook 全局 `UIApplication sendEvent:`，其它 App 与桌面的滑动不经过 JS。
+- 指示条是 120×30 的实际可触摸热区（内含 76×5 小胶囊），迷你窗有独立整窗触控层，保证触摸不会被托管 App 吃掉。
+- 打开 App 用 `MWSceneHelper.getFBScene_` / `createLayerHostView_` 取得 FBScene 的层托管视图，再包进 `MWWindowView`；图标用 SpringBoard 的 `UIImage _applicationIconImageForBundleIdentifier:format:`，扇形与更多面板显示真实 App 图标（扇形为圆形裁剪）。
+- 窗口形态切换由原生 `CASpringAnimation` 完成（stiffness 250 / damping 27 / mass 1，约 0.5s，阻尼比≈0.86），不再用 JS 定时器逐帧改 frame；拖动跟手时每帧只改一次 windowView frame。
+- 脚本只使用 jinsb 旧版脚本 API（`cls` / `hook` / `after` / `every` / `pref` / `onPrefs` / `onSwitch` / `log`），兼容 jinsb 1.0.11 与 jinsb 2.0。
+
+## 更新记录
+
+- **1.0.1**：修复真机反馈——扇形改为圆形 App 图标；更多面板/扇形恢复真实图标（`UIImage _applicationIconImageForBundleIdentifier:format:`）；取消全局 `UIApplication sendEvent:` hook，改用 `UIImageView` 捕获视图，解决拖慢整个系统滑动、滑动手势失效的问题；窗口动画改用原生 `CASpringAnimation` 解决掉帧；更多面板改用 `SBApplicationController.allApplications` 并记录点击日志；底部上滑（B4）默认关闭以免占用底部手势区。
 
 ## License
 
