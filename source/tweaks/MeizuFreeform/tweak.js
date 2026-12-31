@@ -567,39 +567,75 @@ function orderOverlays() {
   }
   for (var j = 0; j < cornerHits.length; j++) bringFront(cornerHits[j].view);
   if (sideBar) bringFront(sideBar);
+  for (var kk = 0; kk < windows.length; kk++) {
+    var kv = windows[kk].keyboardViews;
+    if (kv) for (var ki = 0; ki < kv.length; ki++) bringFront(kv[ki]);
+  }
   if (fanState && fanState.overlay) bringFront(fanState.overlay);
   if (moreState && moreState.overlay) bringFront(moreState.overlay);
   if (menuState && menuState.overlay) bringFront(menuState.overlay);
 }
 
 // ---------------- 窗口几何 / 动画 ----------------
-function rebuildPresentation(win) {
-  if (!win || !win.box || !win.scene) return false;
-  var oldP = win.presenter, oldV = win.pview;
-  safe("rebuildStop", function () { if (oldP) { oldP.deactivate(); oldP.invalidate(); } });
-  if (oldV) removeView(oldV);
-  setSceneForeground(win.scene, true);
-  var presenter = safe("rebuildPresenter", function () {
-    return win.scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + win.id + "." + (++win.presenterSeq));
+function createLayerHost(scene, sz) {
+  var Cls = C("_UISceneLayerHostContainerView");
+  if (!Cls) return null;
+  var c = safe("layerHostInit", function () {
+    return Cls.alloc().initWithScene_debugDescription_(scene, "MeizuFreeform");
   }, null);
-  if (!presenter) return false;
-  safe("rebuildActivate", function () { presenter.activate(); });
-  var pview = safe("rebuildPView", function () { return presenter.presentationView(); }, null);
-  if (!pview) { safe("rebuildFail", function () { presenter.deactivate(); presenter.invalidate(); }); return false; }
-  safe("rebuildCtx", function () {
-    if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
-    var ctx = presenter.presentationContext().mutableCopy();
-    if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
-    if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
-    pview.setCurrentPresentationContext_(ctx);
+  if (!c) {
+    c = safe("layerHostInit2", function () {
+      return Cls.alloc().initWithScene_(scene);
+    }, null);
+  }
+  if (!c) return null;
+  safe("layerHostFrame", function () { c.setFrame_([0, 0, sz[0], sz[1]]); });
+  return c;
+}
+function rebuildWinLayers(win) {
+  if (!win || !win.contentHost || !win.scene) return;
+  var layers = [];
+  safe("getLayers", function () {
+    var lm = win.scene.layerManager();
+    if (lm) layers = toArray(lm.layers());
   });
-  pview.setHidden_(false);
-  win.box.addSubview_(pview);
-  if (win.miniOverlay) safe("rebuildOverlay", function () { win.box.bringSubviewToFront_(win.miniOverlay); });
-  win.presenter = presenter;
-  win.pview = pview;
+  var sig = String(layers.length);
+  if (win.layerSig === sig) return;
+  win.layerSig = sig;
+  if (win.keyboardViews) {
+    for (var k = 0; k < win.keyboardViews.length; k++) removeView(win.keyboardViews[k]);
+  }
+  win.keyboardViews = [];
+  var oldSubs = toArray(win.contentHost.subviews());
+  for (var j = 0; j < oldSubs.length; j++) removeView(oldSubs[j]);
+  var sw = win.sceneSize[0], sh = win.sceneSize[1];
+  var sc = screenRect();
+  for (var i = 0; i < layers.length; i++) {
+    var hv = safe("createLayerHostView", function (layer) {
+      return function () { return win.contentHost._createHostViewForLayer_(layer); };
+    }(layers[i]), null);
+    if (!hv) continue;
+    var desc = String(hv);
+    if (desc.indexOf("_UIExternalSceneLayerHostView") >= 0) {
+      safe("kbHostFrame", function (hh) {
+        return function () {
+          hh.setTransform_([1, 0, 0, 1, 0, 0]);
+          hh.setFrame_([0, 0, sc[2], sc[3]]);
+          hh.setHidden_(false);
+        };
+      }(hv));
+      holder.addSubview_(hv);
+      win.keyboardViews.push(hv);
+    } else {
+      safe("layerHostFrame2", function (hh) {
+        return function () { hh.setTransform_([1, 0, 0, 1, 0, 0]); hh.setFrame_([0, 0, sw, sh]); };
+      }(hv));
+      win.contentHost.addSubview_(hv);
+    }
+  }
   layoutContent(win, win.frame[2], win.frame[3]);
-  return true;
+  orderOverlays();
+  log("[魅族小窗] 场景图层 " + layers.length + " 个" + (win.keyboardViews.length ? "（含键盘层）" : ""));
 }
 function sceneSize(scene) {
   var sz = null;
@@ -639,13 +675,15 @@ function computeNormalFrame(win) {
   var sc = screenRect(), w = sc[2], h = sc[3];
   var aspect = win.aspect || h / w;
   var nw = Math.round(w * 0.86), nh = Math.round(nw * aspect);
-  var maxH = Math.round(h * 0.74);
+  var land = isLandscape();
+  var maxH = Math.round(h * (land ? 0.88 : 0.74));
   if (nh > maxH) { nh = maxH; nw = Math.round(nh / aspect); }
-  if (nw > w * 0.9) { nw = Math.round(w * 0.9); nh = Math.round(nw * aspect); }
+  var maxW = Math.round(w * (land ? 0.88 : 0.9));
+  if (nw > maxW) { nw = maxW; nh = Math.round(nw * aspect); }
   var nx = Math.round((w - nw) / 2);
   var ny = Math.round((h - nh) / 2 - h * 0.02);
-  if (ny < 20) ny = 20;
-  if (ny + nh > h - 20) ny = h - 20 - nh;
+  if (ny < 16) ny = 16;
+  if (ny + nh > h - 16) ny = h - 16 - nh;
   return [nx, ny, nw, nh];
 }
 function computeMiniFrame(win) {
@@ -670,15 +708,15 @@ function placeMiniAtSide(win) {
   return computeMiniFrame(win);
 }
 function layoutContent(win, boxW, boxH) {
-  if (!win || !win.pview) return;
+  if (!win || !win.contentHost) return;
   var sw = win.sceneSize[0], sh = win.sceneSize[1];
   if (!(sw > 0 && sh > 0 && boxW > 0 && boxH > 0)) return;
   safe("layoutContent", function () {
     var scale = Math.min(boxW / sw, boxH / sh);
-    win.pview.setTransform_([1, 0, 0, 1, 0, 0]);
-    win.pview.setBounds_([0, 0, sw, sh]);
-    win.pview.setCenter_([boxW / 2, boxH / 2]);
-    win.pview.setTransform_([scale, 0, 0, scale, 0, 0]);
+    win.contentHost.setTransform_([1, 0, 0, 1, 0, 0]);
+    win.contentHost.setBounds_([0, 0, sw, sh]);
+    win.contentHost.setCenter_([boxW / 2, boxH / 2]);
+    win.contentHost.setTransform_([scale, 0, 0, scale, 0, 0]);
   });
 }
 function applyFrame(win, f, mode, final) {
@@ -819,15 +857,26 @@ function updateChrome(win, mode) {
   var sc = screenRect(), w = sc[2], h = sc[3];
   var show = [false, false, false];
   var frames = [null, null, null];
+  var handleVertical = false, handleCX = 0, handleCY = 0;
   if (switchOn && P("enabled", true)) {
     if (mode === "normal") {
       show[0] = true;
-      var hw = 160, hh = 38;
-      var hx = clamp(Math.round(win.frame[0] + win.frame[2] / 2 - hw / 2), 6, Math.max(6, w - hw - 6));
-      var hy = Math.round(win.frame[1] + win.frame[3] + 6);
-      if (hy + hh > h - 4) hy = h - hh - 4;
-      if (hy < win.frame[1] + win.frame[3] - hh + 8) hy = win.frame[1] + win.frame[3] - hh + 8;
-      frames[0] = [hx, hy, hw, hh];
+      if (isLandscape()) {
+        handleVertical = true;
+        var cy = clamp(win.frame[1] + win.frame[3] / 2, 82, Math.max(82, h - 82));
+        var leftSpace = win.frame[0];
+        var rightSpace = w - (win.frame[0] + win.frame[2]);
+        if (rightSpace >= leftSpace) handleCX = Math.min(w - 21, win.frame[0] + win.frame[2] + 23);
+        else handleCX = Math.max(21, win.frame[0] - 23);
+        handleCY = cy;
+      } else {
+        var hw = 160, hh = 38;
+        var hx = clamp(Math.round(win.frame[0] + win.frame[2] / 2 - hw / 2), 6, Math.max(6, w - hw - 6));
+        var hy = Math.round(win.frame[1] + win.frame[3] + 6);
+        if (hy + hh > h - 4) hy = h - hh - 4;
+        if (hy < win.frame[1] + win.frame[3] - hh + 8) hy = win.frame[1] + win.frame[3] - hh + 8;
+        frames[0] = [hx, hy, hw, hh];
+      }
     } else if (mode === "mini") {
       show[1] = true;
       show[2] = true;
@@ -841,7 +890,16 @@ function updateChrome(win, mode) {
   for (var i = 0; i < win.chromeViews.length; i++) {
     var v = win.chromeViews[i];
     if (!v) continue;
-    if (frames[i] && show[i]) {
+    if (i === 0 && handleVertical && show[i]) {
+      safe("chromePosV", function (vv, cx, cy) {
+        return function () {
+          vv.setTransform_([1, 0, 0, 1, 0, 0]);
+          vv.setBounds_([0, 0, 160, 38]);
+          vv.setCenter_([cx, cy]);
+          vv.setTransform_([0, 1, -1, 0, 0, 0]);
+        };
+      }(v, handleCX, handleCY));
+    } else if (frames[i] && show[i]) {
       safe("chromePos", function (vv, ff) { return function () { vv.setTransform_([1, 0, 0, 1, 0, 0]); vv.setFrame_(ff); }; }(v, frames[i]));
     }
     if (win._chromeShow[i] !== show[i]) {
@@ -957,8 +1015,8 @@ function setMode(win, mode, animate, done, fromRect) {
   if (oldMode === "docked") {
     if (win.earView) setHidden(win.earView, true);
     setSceneForeground(win.scene, true);
-    if (win.presenter) safe("restoreAct", function () { win.presenter.activate(); });
-    if (win.pview) safe("restorePView", function () { win.pview.setHidden_(false); });
+    win.layerSig = "";
+    rebuildWinLayers(win);
     safe("boxShow", function () { win.box.setHidden_(false); });
   }
   if (mode === "mini") {
@@ -1093,39 +1151,21 @@ function createWin(bundle, scene, initialMode, origin) {
     var winId = nextWinId++;
     var forward = safe("isFG", function () { return !scene.settings().isForeground(); }, true);
     if (forward) setSceneForeground(scene, true);
-    var presenter = safe("createPresenter", function () {
-      return scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + winId);
-    }, null);
-    if (!presenter) {
+    var contentHost = createLayerHost(scene, sz);
+    if (!contentHost) {
       if (forward) setSceneForeground(scene, false);
-      log("[魅族小窗] 无法创建 presenter: " + bundle);
+      log("[魅族小窗] 无法创建图层宿主: " + bundle);
       removeView(box);
       return;
     }
-    safe("presenterActivate", function () { presenter.activate(); });
-    var pview = safe("presentationView", function () { return presenter.presentationView(); }, null);
-    if (!pview) {
-      safe("presenterFail", function () { presenter.deactivate(); presenter.invalidate(); });
-      if (forward) setSceneForeground(scene, false);
-      log("[魅族小窗] 无法取得 presentationView: " + bundle);
-      removeView(box);
-      return;
-    }
-    safe("presentContext", function () {
-      if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
-      var ctx = presenter.presentationContext().mutableCopy();
-      if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
-      if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
-      pview.setCurrentPresentationContext_(ctx);
-    });
-    box.addSubview_(pview);
+    box.addSubview_(contentHost);
     var win = {
       id: winId, bundle: bundle, scene: scene, sceneSize: sz, aspect: sz[1] / sz[0],
-      box: box, pview: pview, presenter: presenter, forward: forward,
+      box: box, contentHost: contentHost, keyboardViews: [], layerSig: "", forward: forward,
       miniOverlay: null, mode: initialMode || "normal", frame: [0, 0, 0, 0], miniPos: null,
       miniSide: "right", sizeKey: null, earView: null, earIcon: null, earArrow: null, earRect: null,
       dockSide: null, appliedRadius: null, miniHidden: null, miniBar: null, chromeViews: null, _chromeShow: null,
-      chromeToken: 0, presenterSeq: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
+      chromeToken: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
     };
     // 迷你窗触控层：盖住缩略画面，接管单击 / 拖动 / 长按
     var ov = uiView([0, 0, sz[0], sz[1]], null, 0);
@@ -1144,6 +1184,12 @@ function createWin(bundle, scene, initialMode, origin) {
     }
     holder.addSubview_(box);
     windows.push(win);
+    rebuildWinLayers(win);
+    after(0.30, function () {
+      if (windows.indexOf(win) < 0) return;
+      win.layerSig = "";
+      rebuildWinLayers(win);
+    });
     var finalFrame = (win.mode === "mini") ? placeMiniAtSide(win) : computeNormalFrame(win);
     var startFrame;
     if (win.mode === "normal") {
@@ -1174,10 +1220,11 @@ function closeWin(win) {
   stopAnim(win);
   removeChrome(win);
   if (win.earView) { removeView(win.earView); win.earView = null; }
-  if (win.box) removeView(win.box);
-  if (win.presenter) {
-    safe("presenterStop", function () { win.presenter.deactivate(); win.presenter.invalidate(); });
+  if (win.keyboardViews) {
+    for (var k = 0; k < win.keyboardViews.length; k++) removeView(win.keyboardViews[k]);
+    win.keyboardViews = [];
   }
+  if (win.box) removeView(win.box);
   if (win.forward && win.scene) setSceneForeground(win.scene, false);
   windows = windows.filter(function (x) { return x !== win; });
   if (menuState && menuState.win === win) hideMenu();
@@ -1956,6 +2003,7 @@ function tick() {
   }
   applyOrientation(false);
   refreshCornerVisibility();
+  for (var wi = 0; wi < windows.length; wi++) rebuildWinLayers(windows[wi]);
   checkDbg();
 }
 
