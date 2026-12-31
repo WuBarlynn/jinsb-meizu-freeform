@@ -1962,32 +1962,89 @@ function parseGesture(name, g) {
 }
 function onGestureReal(name, g) { parseGesture(name, g); }
 
+var inputPresenterRef = null;
+var inputSceneRef = null;
+function showInputPresentationView(pv) {
+  if (!pv) return false;
+  var kw = ensureKeyboardWindow();
+  if (!kw) return false;
+  var ok = false;
+  safe("inputHostPv", function () {
+    var sc = screenRect();
+    kw.setHidden_(false);
+    pv.setHidden_(false);
+    pv.setTransform_([1, 0, 0, 1, 0, 0]);
+    pv.setBounds_([0, 0, sc[2], sc[3]]);
+    pv.setCenter_([sc[2] / 2, sc[3] / 2]);
+    pv.setFrame_([0, 0, sc[2], sc[3]]);
+    kw.addSubview_(pv);
+    kw.bringSubviewToFront_(pv);
+    ok = true;
+  });
+  return ok;
+}
+function handleInputArg(o, tag, info) {
+  if (!o) return;
+  var desc = "";
+  safe("inputArgDesc", function () { desc = String(o); });
+  info.push(tag + "=" + desc.slice(0, 110));
+  var pv = null;
+  safe("inputArgPv", function () {
+    if (o.respondsToSelector_ && o.respondsToSelector_("presentationView")) pv = o.presentationView();
+  });
+  if (pv) {
+    info.push(tag + ".pv=" + String(pv).slice(0, 60));
+    showInputPresentationView(pv);
+    return;
+  }
+  safe("inputArgScene", function () {
+    if (!(o.respondsToSelector_ && o.respondsToSelector_("uiPresentationManager"))) return;
+    var pm = o.uiPresentationManager();
+    if (!pm) return;
+    var p = null;
+    safe("inputMakeP", function () {
+      p = pm.call("createPresenterWithIdentifier:priority:", "meizu.input." + Date.now(), 0);
+    });
+    if (!p) safe("inputMakeP2", function () {
+      p = pm.call("createPresenterWithIdentifier:", "meizu.input." + Date.now());
+    });
+    if (!p) return;
+    safe("inputActP", function () { p.activate(); });
+    var v = null;
+    safe("inputScPv", function () { v = p.presentationView(); });
+    info.push(tag + ".scenePv=" + String(v).slice(0, 60));
+    if (v) {
+      inputPresenterRef = p;
+      inputSceneRef = o;
+      showInputPresentationView(v);
+    }
+  });
+  safe("inputArgView", function () {
+    if (!(o.respondsToSelector_ && o.respondsToSelector_("view"))) return;
+    var v = o.view();
+    if (!v) return;
+    info.push(tag + ".view=" + String(v).slice(0, 50));
+    var w = null;
+    safe("inputArgVWin", function () { w = v.window(); });
+    if (w) {
+      safe("inputArgVWinLvl", function () { w.setWindowLevel_(3500); });
+      info.push(tag + ".viewWin=" + String(w).slice(0, 50));
+    }
+  });
+  safe("inputArgWindow", function () {
+    if (!(o.respondsToSelector_ && o.respondsToSelector_("window"))) return;
+    var w = o.window();
+    if (!w) return;
+    safe("inputArgWinLvl", function () { w.setWindowLevel_(3500); });
+    info.push(tag + ".win=" + String(w).slice(0, 50));
+  });
+}
 hook("SBInputUISceneController", "scenePresenter:didPresentScene:", function (self, orig, a, b) {
   try { orig(a, b); } catch (e) {}
   try {
     var info = [];
-    var pv = null;
-    function inspect(o, tag) {
-      if (!o) return;
-      info.push(tag + "=" + String(o).slice(0, 80));
-      if (o.respondsToSelector_ && o.respondsToSelector_("presentationView")) {
-        try {
-          var v = o.presentationView();
-          if (v) { pv = v; info.push(tag + ".pv=" + String(v).slice(0, 60)); }
-        } catch (e2) {}
-      }
-    }
-    inspect(a, "a");
-    inspect(b, "b");
-    if (pv) {
-      safe("inputPvShow", function () { pv.setHidden_(false); });
-      var w = null;
-      safe("inputPvWin", function () { w = pv.window(); });
-      if (w) {
-        safe("inputWinLevel", function () { w.setWindowLevel_(3500); });
-        info.push("win=" + String(w).slice(0, 60));
-      }
-    }
+    handleInputArg(a, "a", info);
+    handleInputArg(b, "b", info);
     log("[魅族小窗] 输入法场景 " + info.join(" | "));
   } catch (e) { log("[魅族小窗] 输入法 hook err: " + e); }
 });
