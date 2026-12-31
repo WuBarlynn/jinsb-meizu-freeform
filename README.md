@@ -93,6 +93,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.6.1**：桌面左右下角恢复独立滑动识别，回桌面时刷新热区并预加载两侧扇形。拖动时窗体、手柄与关闭按钮共用一次变换，松手再更新布局。拖动及窗口过渡按屏幕能力请求刷新率，实际帧率由系统调度。
 - **2.6.0**：打开、收起、还原、改尺寸和贴边使用可中断的弹簧动画。手柄和迷你窗支持跟手拖动与速度判断，扇形滑选减少边界抖动。修复单窗尺寸选择无效，减少改尺寸时的画面重排。切后台自动收为迷你窗，仅在托管场景需要时修正前台状态。
 - **2.5.0**：渲染回到 `UIScenePresentationManager` presentationView（实时内容 + appearanceStyle 2）；打开小窗时用 `SBKeyboardFocusController deferFromSBWindowScene:toTarget:lockReason:`（`SBKeyboardFocusTarget targetForFBScene:` + `SBKeyboardFocusLockReason.transientOverlayOwningKeyboard`）把键盘焦点锁到小窗 App，关闭时释放；系统键盘作为独立键盘窗口正常显示，不再手工搬键盘图层。
 - **2.4.7**：输入法场景 hook 增强：尝试把参数当作 presenter / FBScene / view / window 四种情况接管并提级到 3500，日志输出参数详情。

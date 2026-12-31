@@ -1,5 +1,5 @@
 // 魅族小窗全手势 (Meizu Freeform) for jinsb
-// 2.6 自研轻量小窗引擎（固定场景画布 + 可打断的原生动画）：
+// 2.6.1 自研轻量小窗引擎（固定场景画布 + 可打断的原生动画）：
 //   - 用 SpringBoard 的 UIScenePresentationManager 托管 App 实时画面，不依赖 MilkyWay / PullOverX；
 //   - 宿主窗口按 activeInterfaceOrientation 旋转，横屏 / 竖屏共用一套屏幕坐标；
 //   - 画面等比缩放，迷你窗 / 普通窗切换用原生 CASpringAnimation；
@@ -17,6 +17,14 @@ var sideBarKey = "";
 var windows = [];
 var cornerHits = [];
 var fanState = null;
+var cornerPan = null;
+var cornerFans = {};
+var warmingFans = false;
+var sideBarVisible = null;
+var motionRange;
+var dragLink = null;
+var activeDrags = 0;
+var lastMotionAt = 0;
 var moreState = null;
 var menuState = null;
 var outsideLastTap = 0;
@@ -214,6 +222,7 @@ function applyOrientation(force) {
     layoutCornerHits();
   }
   hideFan();
+  cornerFans = {};
   hideMorePanel();
   hideMenu();
   for (var i = 0; i < windows.length; i++) {
@@ -238,6 +247,30 @@ function applyOrientation(force) {
 }
 
 // ---------------- 动画 ----------------
+// 高刷只在滑动和大幅位移期间请求。由 UIKit 安排刷新，不给 JS 增加逐帧回调。
+function prepareMotion() {
+  if (motionRange !== undefined) return;
+  motionRange = null;
+  safe("motionRange", function () {
+    var S = C("UIScreen");
+    var fps = S && Number(S.mainScreen().maximumFramesPerSecond());
+    if (fps >= 60) motionRange = [fps >= 120 ? 80 : 60, fps, fps];
+  });
+  if (!motionRange) return;
+  safe("dragLink", function () {
+    var Link = C("UIUpdateLink");
+    if (!Link || !Link.respondsToSelector_("updateLinkForView:")) return;
+    var link = Link.updateLinkForView_(holder);
+    if (!link) return;
+    link.setPreferredFrameRateRange_(motionRange);
+    link.setRequiresContinuousUpdates_(true);
+    whenGone(link, "setEnabled:", 0);
+    dragLink = link;
+  });
+}
+function setDragRate(enabled) {
+  if (dragLink) safe("dragRate", function () { dragLink.setEnabled_(enabled); });
+}
 // 图层的 transform 是 CATransform3D。分开动画 position 和标量 scale，
 // 避免把 CGAffineTransform 当作图层矩阵传入，也不需要 JS 逐帧跑定时器。
 function animateProperty(layer, key, path, from, to, duration, spring) {
@@ -256,6 +289,9 @@ function animateProperty(layer, key, path, from, to, duration, spring) {
       anim.setStiffness_(360 * speed * speed);
     }
     anim.setDuration_(duration);
+    if (motionRange && (path === "position" || (path === "transform.scale" && duration >= 0.28))) {
+      safe("animationRate", function () { anim.setPreferredFrameRateRange_(motionRange); });
+    }
     layer.addAnimation_forKey_(anim, key);
     return true;
   }
@@ -378,12 +414,12 @@ function addGesture(kind, name, view, configure) {
     return Cls.alloc().initWithTarget_action_(gestureTarget(), GESTURE_ACTION);
   }, null);
   if (!g) return null;
-  safe("gestureSetup", function () {
+  return safe("gestureSetup", function () {
     g.setName_(name);
     if (configure) configure(g);
     view.addGestureRecognizer_(g);
-  });
-  return g;
+    return g;
+  }, null);
 }
 
 // ---------------- 宿主窗口 ----------------
@@ -399,7 +435,7 @@ function cleanupStaleWindows() {
       if (d.indexOf("MeizuTest") >= 0 || d.indexOf("MeizuProbe") >= 0) {
         w.setHidden_(true);
         w.setWindowLevel_(0);
-      } else if (d.indexOf("MeizuFreeform-") >= 0 && w !== hostWindow) {
+      } else if (d.indexOf("MeizuFreeform") >= 0 && w !== hostWindow) {
         w.setHidden_(true);
       }
     }
@@ -429,7 +465,7 @@ function ensureHost() {
   if (!h) return false;
   hostWindow = h;
   holder = h;
-  var hb = hostBounds();
+  prepareMotion();
   safe("hostSetup", function () {
     h.setWindowLevel_(2001);
     h.setBackgroundColor_(clearColor());
@@ -453,35 +489,34 @@ function ensureHost() {
   refreshCornerVisibility();
   if (!errLogged.hostReady) {
     errLogged.hostReady = true;
-    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.6）");
+    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.6.1）");
   }
   return true;
 }
 
 // 边角触发区：左下 / 右下各一个较大的透明热区，带原生 pan 手势
 function ensureCornerHits() {
-  if (!holder || cornerHits.length) return;
+  if (!holder || !active || cornerHits.length === 2) return;
   for (var s = 0; s < 2; s++) {
     var side = s === 0 ? "L" : "R";
-    var v = uiView([0, 0, 84, 84], null, 0);
+    if (cornerHits.some(function (hit) { return hit.side === side; })) continue;
+    var v = uiView(cornerFrame(side), clearColor(), 0);
     if (!v) continue;
-    safe("cornerHit", function () {
-      v.setBackgroundColor_(clearColor());
-      v.setUserInteractionEnabled_(true);
-    });
-    addGesture("UIPanGestureRecognizer", "meizu.corner." + side, v);
+    v.setUserInteractionEnabled_(true);
+    if (!addGesture("UIPanGestureRecognizer", "meizu.corner." + side, v)) continue;
     holder.addSubview_(v);
     cornerHits.push({ view: v, side: side });
   }
 }
+function cornerFrame(side) {
+  var sc = screenRect();
+  // 向上扩到 Home 手势区上方，保留原先从最底边起滑的位置。
+  return [side === "L" ? 0 : sc[2] - 84, sc[3] - 104, 84, 104];
+}
 function layoutCornerHits() {
-  if (!holder || !cornerHits.length) return;
-  var sc = screenRect(), w = sc[2], h = sc[3];
-  var z = 84;
   for (var i = 0; i < cornerHits.length; i++) {
-    var hitObj = cornerHits[i];
-    var fx = hitObj.side === "L" ? 0 : w - z;
-    setFrameSafe(hitObj.view, [fx, h - z, z, z]);
+    var hit = cornerHits[i];
+    setFrameSafe(hit.view, cornerFrame(hit.side));
   }
 }
 function sideBarSide() {
@@ -528,26 +563,47 @@ function layoutSideBar() {
   safe("sideBarCapRef", function () { var ss = sideBar.subviews(); if (ss && ss.length) cap = ss[0]; });
   if (cap) setFrameSafe(cap, [side === "left" ? 5 : 12, 12, 9, 72]);
 }
+function desktopVisible() {
+  if (isHomeScreen()) return true;
+  // 回桌面的过渡中 isShowingHomescreen 可能滞后。只在前台查询确实可用时补判。
+  return safe("desktopVisible", function () {
+    var app = appObj();
+    if (!app || !app.respondsToSelector_("_accessibilityFrontMostApplication")) return false;
+    var front = app.call("_accessibilityFrontMostApplication");
+    return (!front || String(front.bundleIdentifier()) === "com.apple.springboard") && !switcherVisible();
+  }, false);
+}
 function refreshCornerVisibility() {
-  var home = isHomeScreen();
-  var showCorners = home || !!P("cornerInApps", false);
-  var left = active && showCorners && !!P("cornerLeft", true);
-  var right = active && showCorners && !!P("cornerRight", true);
+  if (!holder) return;
+  ensureCornerHits();
+  var enabled = active && switchOn && !isLockScreen();
+  var home = enabled && desktopVisible();
+  var showCorners = enabled && (home || !!P("cornerInApps", false));
+  var needsFan = false;
   for (var i = 0; i < cornerHits.length; i++) {
-    var h = cornerHits[i];
-    var show = h.side === "L" ? left : right;
-    setHidden(h.view, !show);
+    var hit = cornerHits[i];
+    var show = showCorners && !!P(hit.side === "L" ? "cornerLeft" : "cornerRight", true);
+    if (show && !cornerFans[hit.side === "L" ? "left" : "right"]) needsFan = true;
+    if (hit.visible === show) continue;
+    hit.visible = show;
+    if (!show && cornerPan && cornerPan.side === hit.side) hideFan();
+    setHidden(hit.view, !show);
+    if (show && !fanState && !menuState && !moreState) bringFront(hit.view);
+  }
+  if (needsFan && !warmingFans) {
+    warmingFans = true;
+    after(0.25, warmCornerFans);
   }
   ensureSideBar();
-  if (sideBar) {
-    var locked = isLockScreen();
-    var showSide = active && switchOn && !!P("enabled", true) && !home && !locked && !!P("appSideBar", true);
+  if (!sideBar) return;
+  var showSide = enabled && !home && !!P("appSideBar", true);
+  if (sideBarVisible !== showSide) {
+    sideBarVisible = showSide;
     setHidden(sideBar, !showSide);
-    if (showSide) {
-      var sc = screenRect();
-      var key = Math.round(sc[2]) + "x" + Math.round(sc[3]);
-      if (sideBarKey !== key) { sideBarKey = key; layoutSideBar(); }
-    }
+  }
+  if (showSide) {
+    var sc = screenRect(), key = Math.round(sc[2]) + "x" + Math.round(sc[3]);
+    if (sideBarKey !== key) { sideBarKey = key; layoutSideBar(); }
   }
 }
 function orderOverlays() {
@@ -556,7 +612,6 @@ function orderOverlays() {
   for (var i = 0; i < windows.length; i++) {
     var win = windows[i];
     if (win.earView && win.mode === "docked") bringFront(win.earView);
-    if (win.chromeViews) for (var k = 0; k < win.chromeViews.length; k++) bringFront(win.chromeViews[k]);
   }
   for (var j = 0; j < cornerHits.length; j++) bringFront(cornerHits[j].view);
   if (sideBar) bringFront(sideBar);
@@ -649,6 +704,24 @@ function resizeCanvas(win, sz) {
   setFrameSafe(win.pview, bounds);
   setFrameSafe(win.miniOverlay, bounds);
 }
+// 容器 bounds 原点采用宿主坐标，内部沿用原窗口的几何和动画坐标。
+// 只包住当前窗体和可见控件，不在屏幕其他位置增加全屏触控层。
+function layoutGroup(win, f, mode) {
+  var x = f[0], y = f[1], right = x + f[2], bottom = y + f[3];
+  if (mode !== "docked") {
+    var mini = mode === "mini", vertical = !mini && isLandscape();
+    var c = controlCenter(f, mini ? 2 : 0);
+    var halfW = mini ? 42 : (vertical ? 19 : 80);
+    var halfH = mini ? 13 : (vertical ? 80 : 19);
+    x = Math.min(x, c[0] - halfW);
+    y = Math.min(y, c[1] - halfH);
+    right = Math.max(right, c[0] + halfW);
+    bottom = Math.max(bottom, c[1] + halfH);
+  }
+  win.groupCenter = [(right + x) / 2, (bottom + y) / 2];
+  win.group.setBounds_([x, y, right - x, bottom - y]);
+  win.group.setCenter_(win.groupCenter);
+}
 function applyFrame(win, f, mode) {
   var scale = f[2] / win.sceneSize[0];
   if (!(scale > 0)) return;
@@ -665,6 +738,7 @@ function applyFrame(win, f, mode) {
     win.scale = scale;
     win.box.setTransform_([scale, 0, 0, scale, 0, 0]);
   }
+  layoutGroup(win, f, mode);
   win.box.setCenter_(centerOf(f));
   win.frame = f.slice();
 }
@@ -679,6 +753,11 @@ function visibleFrame(win) {
   return win.frame.slice();
 }
 function stopAnim(win) {
+  if (win.dragOrigin) {
+    win.dragOrigin = null;
+    if (--activeDrags === 0) setDragRate(false);
+    win.group.setTransform_([1, 0, 0, 1, 0, 0]);
+  }
   if (!win.motionUntil) return;
   if (win.motionUntil > Date.now()) {
     safe("animRemove", function () {
@@ -695,6 +774,7 @@ function stopAnim(win) {
 function animateWin(win, to, openingFrame, duration) {
   var from = openingFrame || visibleFrame(win);
   var dt = duration || 0.42;
+  lastMotionAt = Date.now();
   ensureChrome(win);
   withTransaction(function () {
     stopAnim(win);
@@ -702,7 +782,7 @@ function animateWin(win, to, openingFrame, duration) {
     var radius = win.appliedRadius;
     applyFrame(win, to, win.mode);
     if (openingFrame) {
-      holder.addSubview_(win.box);
+      holder.addSubview_(win.group);
       fadeIn(win.box, 0.14);
     }
     animatePosition(layer, centerOf(from), centerOf(to), dt);
@@ -722,7 +802,6 @@ function makeChromeView(frame, text, textColor, radius) {
   safe("chromeUI", function () { v.setUserInteractionEnabled_(true); });
   var lb = uiLabel([0, 0, frame[2], frame[3]], text, 12, textColor || white(0.96), 1);
   if (lb) v.addSubview_(lb);
-  holder.addSubview_(v);
   safe("chromeHide", function () { v.setHidden_(true); });
   return v;
 }
@@ -741,7 +820,6 @@ function makeHandleView() {
     }
     v.addSubview_(cap);
   }
-  holder.addSubview_(v);
   safe("chromeHide", function () { v.setHidden_(true); });
   return v;
 }
@@ -764,12 +842,14 @@ function ensureChrome(win) {
       safe("miniBarInner", function () { mbar.setUserInteractionEnabled_(false); });
       win.miniBar.addSubview_(mbar);
     }
-    holder.addSubview_(win.miniBar);
     safe("miniBarHide", function () { win.miniBar.setHidden_(true); });
     addGesture("UIPanGestureRecognizer", "meizu.mini.drag." + win.id, win.miniBar);
     addGesture("UITapGestureRecognizer", "meizu.mini.bartap." + win.id, win.miniBar);
   }
   win.chromeViews = [win.handle, win.miniClose, win.miniBar];
+  for (var i = 0; i < win.chromeViews.length; i++) {
+    if (win.chromeViews[i]) win.group.addSubview_(win.chromeViews[i]);
+  }
   win._chromeShow = [false, false, false];
 }
 function hideChrome(win) {
@@ -788,10 +868,6 @@ function controlCenter(f, index) {
   if (index === 2) return [clamp(midX, 46, w - 46), Math.max(17, f[1] - 13)];
   if (isLandscape()) return [Math.min(w - 21, f[0] + f[2] + 23), clamp(f[1] + f[3] / 2, 82, h - 82)];
   return [clamp(midX, 86, w - 86), Math.min(h - 23, f[1] + f[3] + 25)];
-}
-function syncMiniChrome(win) {
-  if (win.miniClose) win.miniClose.setCenter_(controlCenter(win.frame, 1));
-  if (win.miniBar) win.miniBar.setCenter_(controlCenter(win.frame, 2));
 }
 function updateChrome(win, mode, from, duration) {
   if (!win || !holder || !active || win.closing) return;
@@ -891,7 +967,7 @@ function setMode(win, mode, animate) {
     target = dockFrame(win);
   } else {
     target = targetFrame(win, mode);
-    if (oldMode !== mode) bringFront(win.box);
+    if (oldMode !== mode) bringFront(win.group);
   }
   if (animate) animateWin(win, target, null, mode === "docked" ? 0.28 : 0.42);
   else {
@@ -921,7 +997,7 @@ function bringWindowToFront(win) {
   if (!win || windows.indexOf(win) < 0) return;
   windows = windows.filter(function (x) { return x !== win; });
   windows.push(win);
-  if (win.mode !== "docked") bringFront(win.box);
+  if (win.mode !== "docked") bringFront(win.group);
   orderOverlays();
 }
 
@@ -1035,7 +1111,11 @@ safe("frontHook", function () {
   if (!app || !app.respondsToSelector_("frontDisplayDidChange:")) return;
   hook("SpringBoard", "frontDisplayDidChange:", function (self, orig) {
     var result = orig();
-    if (active && lastDisplay) after(0.02, observeDisplay);
+    if (active) after(0.02, function () {
+      if (!active) return;
+      if (lastDisplay) observeDisplay();
+      refreshCornerVisibility();
+    });
     return result;
   });
 });
@@ -1196,11 +1276,13 @@ function createWin(bundle, scene, initialMode, origin) {
     if (!holder || !active) return;
     var sz = sceneSize(scene);
     var box = uiView([0, 0, sz[0], sz[1]], clearColor(), 0);
-    if (!box) return;
+    var group = uiView([0, 0, sz[0], sz[1]], null, 0);
+    if (!box || !group) return;
+    group.addSubview_(box);
     box.setClipsToBounds_(true);
     var winId = nextWinId++;
     var win = {
-      id: winId, bundle: bundle, sceneSize: sz, aspect: sz[1] / sz[0], box: box,
+      id: winId, bundle: bundle, sceneSize: sz, aspect: sz[1] / sz[0], box: box, group: group,
       miniOverlay: null, mode: initialMode === "mini" ? "mini" : "normal", frame: [0, 0, 0, 0], miniPos: null,
       miniSide: "right", sizeKey: null, earView: null, dockSide: null, chromeViews: null,
       motionUntil: 0, presenterSeq: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null
@@ -1239,7 +1321,7 @@ function createWin(bundle, scene, initialMode, origin) {
     log("[魅族小窗] 打开 " + appDisplayName(bundle) + " (" + win.mode + ")");
   } catch (e) {
     if (win && windows.indexOf(win) >= 0) closeWin(win);
-    else if (win) { removeView(win.box); stopPresenter(win.presenter); releaseScene(win); }
+    else if (win) { removeView(win.group); stopPresenter(win.presenter); releaseScene(win); }
     noteErr("createWin", e);
   }
 }
@@ -1254,7 +1336,7 @@ function dismissWin(win) {
     stopAnim(win);
     var layer = win.box.layer();
     applyFrame(win, from, win.mode);
-    win.box.setUserInteractionEnabled_(false);
+    win.group.setUserInteractionEnabled_(false);
     win.box.setAlpha_(0);
     animateScale(layer, win.scale, win.scale * 0.83, 0.18);
     animateProperty(layer, "meizu.fade", "opacity", 1, 0, 0.16, false);
@@ -1270,7 +1352,7 @@ function closeWin(win, handoff) {
   releaseKeyboard(win);
   removeChrome(win);
   removeView(win.earView);
-  removeView(win.box);
+  removeView(win.group);
   stopPresenter(win.presenter);
   if (!handoff) releaseScene(win);
   if (menuState && menuState.win === win) hideMenu();
@@ -1462,11 +1544,8 @@ function fanAppsList() {
   out.push({ bundle: "", name: "更多", more: true });
   return out;
 }
-function showFan(side, touchY, axis) {
-  side = (side === "L" || side === "left") ? "left" : "right";
+function buildFan(side, touchY, axis) {
   var isSide = axis === "side";
-  hideFan();
-  if (!holder || !active) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
   var items = fanAppsList();
   var n = items.length;
@@ -1474,6 +1553,10 @@ function showFan(side, touchY, axis) {
   if (!overlay) return;
   safe("fanUI", function () { overlay.setUserInteractionEnabled_(true); });
   addGesture("UITapGestureRecognizer", "meizu.fan", overlay);
+  var group = uiView([0, 0, w, h], null, 0);
+  if (!group) return null;
+  group.setUserInteractionEnabled_(false);
+  overlay.addSubview_(group);
   var cells = [];
   var R, pivotX, pivotY, label, maxAng = 0;
   if (!isSide) {
@@ -1489,7 +1572,7 @@ function showFan(side, touchY, axis) {
       var rad = ang * Math.PI / 180;
       var cxp = pivotX + (side === "left" ? 1 : -1) * R * Math.cos(rad);
       var cyp = pivotY - R * Math.sin(rad);
-      addFanTile(overlay, items[i], cxp, cyp, cells);
+      addFanTile(group, items[i], cxp, cyp, cells);
     }
   } else {
     R = Math.min(210, Math.max(140, Math.min(w, h) * 0.48));
@@ -1510,17 +1593,40 @@ function showFan(side, touchY, axis) {
       var dx = R * Math.cos(rad2);
       var cxp2 = side === "left" ? (pivotX + dx) : (pivotX - dx);
       var cyp2 = pivotY + R * Math.sin(rad2);
-      addFanTile(overlay, items[j], cxp2, cyp2, cells);
+      addFanTile(group, items[j], cxp2, cyp2, cells);
     }
   }
-  holder.addSubview_(overlay);
-  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, axis: isSide ? "side" : "corner", maxAng: maxAng };
-  orderOverlays();
-  for (var k = 0; k < cells.length; k++) {
-    var v = cells[k].view;
-    safe("fanPop", function (vv) { return function () { vv.setAlpha_(1); popIn(vv, 0.2); }; }(v));
+  if (!cells.length) return null;
+  return { overlay: overlay, group: group, side: side, cells: cells, selected: -1, pivot: [pivotX, pivotY],
+    label: label, axis: isSide ? "side" : "corner", maxAng: maxAng };
+}
+function warmCornerFans() {
+  warmingFans = false;
+  if (!active || !holder || fanState || cornerPan || activeDrags) return;
+  for (var i = 0; i < cornerHits.length; i++) {
+    var hit = cornerHits[i], side = hit.side === "L" ? "left" : "right";
+    if (hit.visible && !cornerFans[side]) cornerFans[side] = buildFan(side, null, "corner");
   }
-  fadeIn(overlay, 0.16);
+}
+function showFan(side, touchY, axis, tracking) {
+  if (!holder || !active) return;
+  if (fanState) hideFan();
+  side = (side === "L" || side === "left") ? "left" : "right";
+  var st = axis === "side" ? buildFan(side, touchY, axis) : cornerFans[side];
+  if (!st && axis !== "side") st = cornerFans[side] = buildFan(side, null, "corner");
+  if (!st) return;
+  fanState = st;
+  lastMotionAt = Date.now();
+  // 滑选时继续由起始热区接收手势，点按呼出时才由遮罩接收点击。
+  st.overlay.setUserInteractionEnabled_(!tracking);
+  holder.addSubview_(st.overlay);
+  safe("fanIntro", function () {
+    var mid = centerOf(screenRect()), pivot = st.pivot;
+    var start = [mid[0] + (pivot[0] - mid[0]) * 0.34, mid[1] + (pivot[1] - mid[1]) * 0.34];
+    animatePosition(st.group.layer(), start, mid, 0.28);
+    animateScale(st.group.layer(), 0.66, 1, 0.28);
+    fadeIn(st.overlay, 0.1);
+  });
 }
 function addFanTile(overlay, item, cxp, cyp, cells) {
   var sz = 50;
@@ -1541,9 +1647,19 @@ function addFanTile(overlay, item, cxp, cyp, cells) {
   cells.push({ view: tile, item: item, center: [cxp, cyp], rect: [cxp - sz / 2, cyp - sz / 2, sz, sz] });
 }
 function hideFan() {
-  if (!fanState) return;
-  removeView(fanState.overlay);
+  cornerPan = null;
+  var st = fanState;
   fanState = null;
+  if (!st) return;
+  removeView(st.overlay);
+  if (st.axis !== "corner") return;
+  var cell = st.cells[st.selected];
+  st.selected = -1;
+  if (cell) {
+    cell.view.setTransform_([1, 0, 0, 1, 0, 0]);
+    cell.view.layer().removeAnimationForKey_("meizu.scale");
+  }
+  if (st.label) st.label.setAlpha_(0);
 }
 function fanGesture(g) {
   if (g.state() !== 3 || !fanState) return;
@@ -1598,30 +1714,60 @@ function updateFanSelection(px, py) {
   }
   if (idx >= 0) vibrate(0);
 }
-function fanPan(side, axis, g) {
-  var state = g.state(), p;
-  if (state === 1) {
-    // UIPanGestureRecognizer 开始时已经跨过识别阈值，直接展开，避免二次等待。
-    p = g.locationInView_(holder);
-    showFan(side, p ? p[1] : null, axis);
-    if (fanState) fanState.panSide = side;
-  }
-  if (!fanState || fanState.axis !== axis || fanState.panSide !== side) return;
-  if (state === 4 || state === 5) { hideFan(); return; }
-  if (state !== 3) {
-    var loc = p || g.locationInView_(holder);
-    if (loc) updateFanSelection(loc[0], loc[1]);
-    return;
-  }
-  var cell = fanState.cells[fanState.selected];
+function finishFan() {
+  var cell = fanState && fanState.cells[fanState.selected];
   hideFan();
   if (!cell) return;
   vibrate(1);
   if (cell.item.more) openMorePanel();
   else openAppInWindow(cell.item.bundle, "normal", cell.center);
 }
+// 桌面单独处理。Began 只记录起点，等系统确认滑动后再挂载菜单。
+function cornerGesture(side, g) {
+  var state = Number(g.state());
+  if (!active || !holder || !switchOn) return;
+  if (state === 4 || state === 5) {
+    if (cornerPan && cornerPan.side === side) hideFan();
+    return;
+  }
+  if (state !== 1 && state !== 2 && state !== 3) return;
+  if (cornerHits.some(function (hit) { return hit.side === side && !hit.visible; })) return;
+  if (state === 1 || (state === 2 && !cornerPan)) {
+    if (fanState) hideFan();
+    var start = g.locationInView_(holder);
+    cornerPan = { side: side, start: start, moved: state === 2 };
+    if (state === 1) return;
+  }
+  var pan = cornerPan;
+  if (!pan || pan.side !== side) return;
+  var p = g.locationInView_(holder);
+  if (!pan.moved && p && pan.start) {
+    var dx = (p[0] - pan.start[0]) * (side === "L" ? 1 : -1);
+    var dy = pan.start[1] - p[1];
+    pan.moved = dx >= 6 || dy >= 6;
+  }
+  if (!pan.moved) {
+    var t = panVector(g);
+    pan.moved = (side === "L" ? t[0] : -t[0]) >= 10 || t[1] <= -10;
+  }
+  if (pan.moved && !fanState) showFan(side, null, "corner", true);
+  if (fanState && p && (state !== 3 || p[0] || p[1])) updateFanSelection(p[0], p[1]);
+  if (state === 3) finishFan();
+}
+function sideFanPan(g) {
+  var state = Number(g.state());
+  if (state === 4 || state === 5) {
+    if (fanState && fanState.axis === "side") hideFan();
+    return;
+  }
+  var p = g.locationInView_(holder);
+  if (state === 1) showFan(sideBarSide(), p ? p[1] : null, "side", true);
+  if (!fanState || fanState.axis !== "side") return;
+  if (p) updateFanSelection(p[0], p[1]);
+  if (state === 3) finishFan();
+}
 function sidebarGesture(kind, g) {
-  if (kind === "pan") { fanPan(sideBarSide(), "side", g); return; }
+  if (kind === "pan") { sideFanPan(g); return; }
   if (g.state() !== 3) return;
   if (fanState) hideFan();
   else showFan(sideBarSide(), sideBarTopY() + 48, "side");
@@ -1648,14 +1794,26 @@ function panVector(g, velocity) {
 }
 function beginPan(win) {
   var start = visibleFrame(win);
-  if (win.motionUntil > Date.now()) {
+  if (win.dragOrigin || win.motionUntil > Date.now()) {
     withTransaction(function () {
       stopAnim(win);
       applyFrame(win, start, win.mode);
       updateChrome(win, win.mode);
     });
   }
+  win.dragOrigin = start;
+  if (++activeDrags === 1) setDragRate(true);
   return start;
+}
+function trackFrame(win, f) {
+  // 只写一次原生 transform。手柄、关闭按钮和内容随容器一起移动。
+  var start = win.dragOrigin, anchor = win.groupCenter;
+  var k = f[2] / start[2];
+  var tx = f[0] - start[0] + (1 - k) * (start[0] - anchor[0]);
+  var ty = f[1] - start[1] + (1 - k) * (start[1] - anchor[1]);
+  win.group.setTransform_([k, 0, 0, k, tx, ty]);
+  win.frame = f;
+  lastMotionAt = Date.now();
 }
 function resisted(distance, limit) {
   return distance / (1 + Math.abs(distance) / limit);
@@ -1677,8 +1835,7 @@ function handleGesture(win, kind, g) {
     var k = 1 + shift / (dy < 0 ? 640 : 1350);
     c[0] += resisted(t[0], 72) * 0.42;
     c[1] += shift * 0.6;
-    applyFrame(win, centeredFrame(c, hp.start[2] * k, hp.start[3] * k), "normal");
-    if (win.handle) win.handle.setCenter_(controlCenter(win.frame, 0));
+    trackFrame(win, centeredFrame(c, hp.start[2] * k, hp.start[3] * k));
     return;
   }
   win.handlePan = null;
@@ -1719,7 +1876,7 @@ function miniGesture(win, kind, g) {
   if (kind !== "drag") return;
   if (state === 1) {
     win.miniDrag = { start: beginPan(win) };
-    bringWindowToFront(win);
+    if (windows.length > 1) bringWindowToFront(win);
   }
   var drag = win.miniDrag;
   if (!drag) return;
@@ -1732,8 +1889,7 @@ function miniGesture(win, kind, g) {
   var x = f[0] + t[0], y = f[1] + t[1];
   var edge = sc[2] - f[2];
   var bx = clamp(x, 0, edge), by = clamp(y, 28, sc[3] - f[3] - 36);
-  applyFrame(win, [bx + resisted(x - bx, f[2] * 0.65), by + resisted(y - by, 60), f[2], f[3]], "mini");
-  syncMiniChrome(win);
+  trackFrame(win, [bx + resisted(x - bx, f[2] * 0.65), by + resisted(y - by, 60), f[2], f[3]]);
   if (state !== 3) return;
   win.miniDrag = null;
   var v = panVector(g, true);
@@ -1766,7 +1922,7 @@ function earGesture(win, kind, g) {
   if (state === 1 || state === 2) {
     var f = win.earPan.slice();
     f[0] += dir * clamp(inward, 0, f[2] + 18);
-    applyFrame(win, f, "docked");
+    trackFrame(win, f);
     return;
   }
   win.earPan = null;
@@ -1826,7 +1982,7 @@ function parseGesture(name, g) {
   var parts = name.split(".");
   if (parts[0] !== "meizu") return;
   var kind = parts[1];
-  if (kind === "corner") { fanPan(parts[2], "corner", g); return; }
+  if (kind === "corner") { cornerGesture(parts[2], g); return; }
   if (kind === "sidebar") { sidebarGesture(parts[2], g); return; }
   if (kind === "fan") { fanGesture(g); return; }
   if (kind === "outside") { outsideGesture(g); return; }
@@ -1964,6 +2120,7 @@ function disableAll() {
   lastDisplay = null;
   pendingOpens = {};
   hideFan();
+  cornerFans = {};
   hideMorePanel();
   hideMenu();
   closeAllWins();
@@ -1999,7 +2156,7 @@ function checkScene(win) {
   ensureKeyboardLock(win);
 }
 function tick() {
-  if (!active || !ensureHost()) return;
+  if (!active || Date.now() - lastMotionAt < 160 || !ensureHost()) return;
   applyOrientation(false);
   refreshCornerVisibility();
   if (windows.length && !isLockScreen()) {
@@ -2014,6 +2171,7 @@ onSwitch(function (on) {
 });
 onPrefs(function () {
   sideBarKey = "";
+  cornerFans = {};
   if (!switchOn || !P("enabled", true)) { if (active) disableAll(); return; }
   if (!active) active = true;
   if (ensureHost()) {
@@ -2032,7 +2190,7 @@ after(1.0, function () { applyActive(); });
 tickTimer = every(0.5, tick);
 // 兼容没有 frontDisplayDidChange: 的系统，并覆盖只进入多任务界面的情况。
 every(0.18, function () {
-  if (!active) return;
+  if (!active || activeDrags || cornerPan) return;
   if (Object.keys(pendingOpens).length || windows.some(function (win) { return win.mode === "normal" && !win.closing; })) {
     observeDisplay();
   } else lastDisplay = null;

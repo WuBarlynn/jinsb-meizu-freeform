@@ -7,25 +7,33 @@ const script = fs.readFileSync(path.join(__dirname, '../source/tweaks/MeizuFreef
 
 function view() {
   const layer = {
-    animations: {},
+    animations: {}, radiusWrites: 0,
     addAnimation_forKey_(anim, key) { this.animations[key] = anim; },
     removeAnimationForKey_(key) { delete this.animations[key]; },
-    setCornerRadius_(v) { this.radius = v; },
+    setCornerRadius_(v) { this.radius = v; this.radiusWrites++; },
+    setMasksToBounds_() {},
     presentationLayer() { return this.visible ? { frame: () => this.visible } : null; }
   };
   return {
-    layer: () => layer, children: [], gestures: [], writes: 0,
+    layer: () => layer, children: [], gestures: [], writes: 0, moves: 0, transforms: 0,
+    subviews() { return this.children; },
     setFrame_(f) { this.frame = [...f]; this.writes++; },
     setBounds_(b) { this.bounds = [...b]; },
-    setCenter_(c) { this.center = [...c]; },
-    setTransform_(m) { this.transform = [...m]; },
+    setCenter_(c) { this.center = [...c]; this.moves++; },
+    setTransform_(m) { this.transform = [...m]; this.transforms++; },
     setHidden_(h) { this.hidden = h; },
     setAlpha_(v) { this.alpha = v; },
     setUserInteractionEnabled_(v) { this.interactive = v; },
-    addSubview_(v) { this.children.push(v); },
-    removeFromSuperview() { this.removed = true; },
+    addSubview_(v) { v.removeFromSuperview(); this.children.push(v); v.parent = this; },
+    removeFromSuperview() {
+      if (this.parent) this.parent.children = this.parent.children.filter(v => v !== this);
+      this.parent = null;
+      this.removed = true;
+    },
+    addGestureRecognizer_(g) { this.gestures.push(g.name()); },
     setBackgroundColor_() {}, setClipsToBounds_() {}, setText_() {}, setImage_() {}, setContentMode_() {},
-    bringSubviewToFront_() {}, sendSubviewToBack_() {}
+    bringSubviewToFront_(v) { if (v.parent === this) this.addSubview_(v); },
+    sendSubviewToBack_() {}
   };
 }
 
@@ -55,13 +63,14 @@ function scene(fg = false) {
   };
 }
 
-function runtime() {
+function runtime(nativeGestures = false) {
   const state = { home: false, front: 'app.a', locked: false, switcher: false, now: 10000 };
   const hooks = {}, timers = [], prefs = {}, errors = [], launches = [];
   const animations = {
     animationWithKeyPath_: path => ({
       path, setFromValue_(v) { this.from = v; }, setToValue_(v) { this.to = v; },
-      setDuration_(v) { this.duration = v; }, setMass_() {}, setStiffness_() {}, setDamping_() {}
+      setDuration_(v) { this.duration = v; }, setMass_() {}, setStiffness_() {}, setDamping_() {},
+      setPreferredFrameRateRange_(v) { this.range = [...v]; }
     })
   };
   const app = {
@@ -81,7 +90,7 @@ function runtime() {
   };
   state.depth = 0;
   const context = vm.createContext({
-    cls: name => classes[name], log() {}, pref: key => prefs[key], Date: { now: () => state.now },
+    cls: name => classes[name], log() {}, whenGone() {}, pref: key => prefs[key], Date: { now: () => state.now },
     hook: (target, action, fn) => { hooks[target] = fn; },
     onSwitch: fn => { hooks.switch = fn; }, onPrefs: fn => { hooks.prefs = fn; },
     after: (seconds, fn) => timers.push({ seconds, fn }), every() {}
@@ -90,11 +99,23 @@ function runtime() {
   timers.length = 0;
   Object.assign(context, {
     active: true, holder: view(), outsideView: view(), uiView: view, uiLabel: view,
-    addGesture: (kind, name, v) => { v.gestures.push(name); },
-    appDisplayName: id => id, clearColor() {}, rgb() {}, white() {}, iconFor() {}, vibrate() {},
+    appDisplayName: id => id, clearColor() {}, rgb() {}, white() {}, black() {}, iconFor() {}, vibrate() {},
     noteErr: (label, e) => errors.push(label + ' ' + e),
     lockKeyboardForScene: () => ({ invalidate() { this.released = true; } })
   });
+  if (nativeGestures) {
+    classes.SBCaptureHardwareButton = { alloc: () => ({ init: () => ({}) }) };
+    classes.UIPanGestureRecognizer = classes.UITapGestureRecognizer = classes.UILongPressGestureRecognizer = {
+      alloc: () => ({
+        initWithTarget_action_(target, action) {
+          assert.ok(target);
+          assert.equal(action, '_captureButtonGestureRecognizerAction:');
+          return { setName_(v) { this.id = v; }, name() { return this.id; }, setMinimumPressDuration_() {} };
+        }
+      })
+    };
+    context.uiView = f => { const v = view(); v.setFrame_(f); return v; };
+  } else context.addGesture = (kind, name, v) => { v.gestures.push(name); return true; };
   function open(id = 'floating', mode = 'normal', sc = scene()) {
     context.createWin(id, sc, mode, [24, 700]);
     assert.deepEqual(errors, []);
@@ -393,7 +414,204 @@ test('扇形手势在分界处不反复切换，取消不打开应用', () => {
   assert.equal(c.fanState.selected, 1);
   c.updateFanSelection(100, 90);
   assert.equal(c.fanState.selected, 2);
-  c.fanPan('left', 'side', { state: () => 4 });
+  c.sideFanPan({ state: () => 4 });
   assert.equal(c.fanState, null);
   assert.deepEqual(launches, []);
+});
+
+function dispatchPan(hooks, name, state, point, translation = [0, 0]) {
+  hooks.SBCaptureHardwareButton(null, assert.fail, {
+    name: () => name, state: () => state, locationInView_: () => point, translationInView_: () => translation
+  });
+}
+
+test('桌面两侧热区注册、按下、滑选、松手与再次展开，复用准备好的菜单', () => {
+  const { c, state, hooks, errors, prefs } = runtime(true);
+  state.home = true;
+  prefs.fanApps = 'first,second,third';
+  const opened = [];
+  c.openAppInWindow = id => opened.push(id);
+  c.refreshCornerVisibility();
+  c.warmCornerFans();
+  assert.equal(c.cornerHits.length, 2);
+  for (const hit of c.cornerHits) {
+    const left = hit.side === 'L', side = left ? 'left' : 'right';
+    const cached = c.cornerFans[side];
+    const name = hit.view.gestures[0];
+    assert.equal(name, 'meizu.corner.' + hit.side);
+    assert.equal(hit.view.hidden, false);
+    const x = left ? 26 : 376;
+    assert.ok(c.pointIn(hit.view.frame, x, 820));
+    dispatchPan(hooks, name, 1, [x, 820]);
+    assert.equal(c.fanState, null);
+    dispatchPan(hooks, name, 2, [x, 750]);
+    assert.equal(c.fanState, cached);
+    assert.equal(c.fanState.side, side);
+    assert.equal(c.holder.children.at(-1), cached.overlay);
+    assert.equal(cached.overlay.interactive, false);
+    assert.equal(cached.selected, 0);
+    const target = cached.cells[1].center;
+    dispatchPan(hooks, name, 2, target);
+    dispatchPan(hooks, name, 3, target);
+    assert.equal(c.fanState, null);
+    assert.equal(c.cornerPan, null);
+    assert.equal(cached.overlay.parent, null);
+    dispatchPan(hooks, name, 1, [x, 820]);
+    dispatchPan(hooks, name, 2, target);
+    assert.equal(c.fanState, cached);
+    dispatchPan(hooks, name, 4, target);
+    assert.equal(c.fanState, null);
+  }
+  assert.deepEqual(opened, ['second', 'second']);
+  assert.deepEqual(errors, []);
+});
+
+test('回桌面立即恢复触控区，兼容桌面信号延迟，尊重左右独立设置和锁屏', () => {
+  const { c, state, prefs, hooks, timers, errors } = runtime(true);
+  c.refreshCornerVisibility();
+  assert.ok(c.cornerHits.every(h => h.view.hidden));
+  assert.equal(c.sideBar.hidden, false);
+  state.front = null;
+  prefs.cornerLeft = false;
+  hooks.SpringBoard(null, () => {});
+  timers.shift().fn();
+  assert.equal(c.cornerHits[0].view.hidden, true);
+  assert.equal(c.cornerHits[1].view.hidden, false);
+  assert.equal(c.sideBar.hidden, true);
+  state.home = true;
+  prefs.cornerLeft = true;
+  c.refreshCornerVisibility();
+  assert.ok(c.cornerHits.every(h => !h.view.hidden));
+  state.locked = true;
+  c.refreshCornerVisibility();
+  assert.ok(c.cornerHits.every(h => h.view.hidden));
+  assert.deepEqual(errors, []);
+});
+
+test('缺少首个回调仍能展开，快速滑动只有开始和结束也能选择，取消时不启动', () => {
+  const { c, hooks, errors, state } = runtime(true);
+  state.home = true;
+  c.refreshCornerVisibility();
+  const name = c.cornerHits[0].view.gestures[0];
+  const opened = [];
+  c.openAppInWindow = id => opened.push(id);
+  dispatchPan(hooks, name, 2, [28, 690]);
+  assert.equal(c.fanState.selected, 0);
+  dispatchPan(hooks, name, 5, [28, 690]);
+  assert.equal(c.fanState, null);
+  dispatchPan(hooks, name, 1, [26, 835]);
+  dispatchPan(hooks, name, 3, [28, 690]);
+  assert.deepEqual(opened, ['com.tencent.xin']);
+  assert.deepEqual(errors, []);
+});
+
+test('手柄和迷你窗连续拖动各 120 次，每次只写外层变换，释放后恢复并停止请求高刷', () => {
+  for (const mode of ['normal', 'mini']) {
+    const { c, open, fire, state, classes, errors } = runtime(true);
+    const link = {
+      setPreferredFrameRateRange_(range) { this.range = [...range]; },
+      setEnabled_(v) { this.enabled = v; },
+      setRequiresContinuousUpdates_(v) { this.continuous = v; }
+    };
+    classes.UIScreen = { mainScreen: () => ({ maximumFramesPerSecond: () => 120 }) };
+    classes.UIUpdateLink = { respondsToSelector_: () => true, updateLinkForView_: () => link };
+    c.prepareMotion();
+    const w = open('sample', mode);
+    assert.deepEqual(w.box.layer().animations['meizu.pos'].range, [80, 120, 120]);
+    assert.deepEqual(link.range, [80, 120, 120]);
+    state.now += 500;
+    const kind = mode === 'mini' ? 'mini.drag' : 'handle.pan';
+    const initial = [...w.frame];
+    fire(w, kind, 1);
+    assert.equal(link.enabled, true);
+    assert.equal(link.continuous, true);
+    const writes = () => [w.box, w.handle, w.miniBar, w.miniClose, w.pview].map(v =>
+      v.moves + v.transforms + v.writes + v.layer().radiusWrites);
+    const before = writes(), start = w.group.transforms;
+    for (let i = 1; i <= 120; ++i) {
+      fire(w, kind, 2, [-i * 0.3, -i * 0.7]);
+      const [s, , , , tx, ty] = w.group.transform;
+      const [cx, cy] = w.group.center;
+      assert.ok(Math.abs(cx + (initial[0] - cx) * s + tx - w.frame[0]) < 0.001);
+      assert.ok(Math.abs(cy + (initial[1] - cy) * s + ty - w.frame[1]) < 0.001);
+    }
+    assert.equal(w.group.transforms - start, 120);
+    assert.deepEqual(writes(), before);
+    fire(w, kind, 4);
+    assert.deepEqual(w.group.transform, [1, 0, 0, 1, 0, 0]);
+    assert.deepEqual([...w.frame], initial);
+    assert.equal(link.enabled, false);
+    assert.equal(c.activeDrags, 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('正在拖动时切后台和关闭窗口均清理拖动状态，60 Hz 设备不请求超出屏幕能力的帧率', () => {
+  const { c, state, classes, open, fire, errors } = runtime();
+  classes.UIScreen = { mainScreen: () => ({ maximumFramesPerSecond: () => 60 }) };
+  c.prepareMotion();
+  const w = open();
+  assert.deepEqual(w.box.layer().animations['meizu.scale'].range, [60, 60, 60]);
+  fire(w, 'handle.pan', 1, [0, -20]);
+  state.home = true;
+  c.observeDisplay();
+  assert.equal(w.mode, 'mini');
+  assert.equal(c.activeDrags, 0);
+  assert.deepEqual(w.group.transform, [1, 0, 0, 1, 0, 0]);
+  fire(w, 'mini.drag', 1, [-6, 0]);
+  c.closeWin(w);
+  assert.equal(c.activeDrags, 0);
+  assert.equal(w.group.parent, null);
+  assert.deepEqual(errors, []);
+});
+
+test('宿主启动后自动预备左右菜单，横屏重算热区和菜单，禁用时移除触控', () => {
+  const { c, hooks, prefs, state, timers, classes, errors } = runtime(true);
+  state.home = true;
+  c.holder = null;
+  c.hostScene = () => ({ windows: () => [] });
+  c.activeOrientation = () => 1;
+  c.rawScreenBounds = c.hostBounds = () => [0, 0, 402, 874];
+  const host = view();
+  host.setWindowLevel_ = () => {};
+  classes.SBFTouchPassThroughWindow = {
+    alloc: () => ({ initWithWindowScene_role_debugName_: () => host })
+  };
+  c.applyActive();
+  assert.equal(host.hidden, false);
+  assert.ok(c.cornerHits.every(hit => hit.view.parent === host && hit.visible));
+  assert.equal(timers.length, 1);
+  timers.shift().fn();
+  const old = c.cornerFans.right;
+  assert.ok(old && c.cornerFans.left);
+  c.activeOrientation = () => 3;
+  c.rawScreenBounds = () => [0, 0, 874, 402];
+  c.tick();
+  assert.ok(c.pointIn(c.cornerHits[1].view.frame, 848, 350));
+  timers.shift().fn();
+  assert.notEqual(c.cornerFans.right, old);
+  assert.deepEqual([...c.cornerFans.right.pivot], [856, 384]);
+  prefs.enabled = false;
+  hooks.prefs();
+  assert.ok(c.cornerHits.every(hit => hit.view.hidden));
+  assert.deepEqual(errors, []);
+});
+
+test('App 侧栏点按与滑选保持可用，不借用桌面手势状态', () => {
+  const { c, hooks, errors } = runtime(true);
+  c.refreshCornerVisibility();
+  const opened = [];
+  c.openAppInWindow = id => opened.push(id);
+  hooks.SBCaptureHardwareButton(null, assert.fail, {
+    name: () => 'meizu.sidebar.tap', state: () => 3
+  });
+  assert.equal(c.fanState.overlay.interactive, true);
+  c.hideFan();
+  dispatchPan(hooks, 'meizu.sidebar.pan', 1, [388, 600]);
+  const first = c.fanState.cells[0].center;
+  dispatchPan(hooks, 'meizu.sidebar.pan', 2, first);
+  dispatchPan(hooks, 'meizu.sidebar.pan', 3, first);
+  assert.deepEqual(opened, ['com.tencent.xin']);
+  assert.equal(c.cornerPan, null);
+  assert.deepEqual(errors, []);
 });
