@@ -84,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.4.4**：键盘层加入 MeizuKb 后强制 `setFrame` 全屏 + `layoutIfNeeded`，每次 tick 重新应用 frame/显示并打印设置后的 frame，便于排查。
 - **2.4.3**：键盘层改放到独立的 `MeizuKb` 全屏透传窗口（windowLevel 3002，随当前方向旋转），不再直接挂在主宿主窗口下。
 - **2.4.2**：键盘层识别扩展为递归检查类名含 `Keyboard` / `ExternalSceneLayerHost`（覆盖 `_UIKeyboardLayerHostView` 及包装层），命中后移到小窗外全屏托管。
 - **2.4.1**：键盘层重建改为按 layer contextID 变化触发（不再只看数量），外部键盘层保留原生 frame 全屏上屏，并每秒重新 setForeground 保持场景活跃。

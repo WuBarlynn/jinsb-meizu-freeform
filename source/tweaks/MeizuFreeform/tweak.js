@@ -698,16 +698,23 @@ function rebuildWinLayers(win) {
         };
       }(hv));
       var kw = ensureKeyboardWindow();
+      var afterFr = null;
       if (kw) {
         safe("kbWinAdd", function () {
           var sc2 = screenRect();
-          hv.setFrame_([0, 0, sc2[2], sc2[3]]);
-          kw.addSubview_(hv);
           kw.setHidden_(false);
+          kw.addSubview_(hv);
+          hv.setHidden_(false);
+          hv.setUserInteractionEnabled_(true);
+          hv.setTransform_([1, 0, 0, 1, 0, 0]);
+          hv.setFrame_([0, 0, sc2[2], sc2[3]]);
+          safe("kbLayout", function () { hv.setNeedsLayout_(); hv.layoutIfNeeded_(); });
+          safe("kbBring", function () { kw.bringSubviewToFront_(hv); });
+          safe("kbFrameAfter", function () { afterFr = hv.frame(); });
         });
       }
       win.keyboardViews.push(hv);
-      log("[魅族小窗] 键盘层 " + desc.slice(0, 90));
+      log("[魅族小窗] 键盘层 " + desc.slice(0, 70) + " => " + String(afterFr));
     } else {
       safe("layerHostFrame2", function (hh) {
         return function () { hh.setTransform_([1, 0, 0, 1, 0, 0]); hh.setFrame_([0, 0, sw, sh]); };
@@ -2091,6 +2098,21 @@ function tick() {
   for (var wi = 0; wi < windows.length; wi++) {
     if (tickCount % 2 === 0 && windows[wi].scene) setSceneForeground(windows[wi].scene, true);
     rebuildWinLayers(windows[wi]);
+    var kvs = windows[wi].keyboardViews;
+    if (kvs && kvs.length && keyboardWindow) {
+      safe("kbTickShow", function () { keyboardWindow.setHidden_(false); });
+      for (var kvi = 0; kvi < kvs.length; kvi++) {
+        safe("kbTickLayout", function (kv) {
+          return function () {
+            var sc = screenRect();
+            kv.setHidden_(false);
+            kv.setFrame_([0, 0, sc[2], sc[3]]);
+            kv.setNeedsLayout_();
+            kv.layoutIfNeeded_();
+          };
+        }(kvs[kvi]));
+      }
+    }
   }
   checkDbg();
 }

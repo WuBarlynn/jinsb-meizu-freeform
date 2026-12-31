@@ -1,7 +1,7 @@
 {
   "id": "com.wubarlynn.meizu-freeform",
   "name": "魅族小窗全手势",
-  "version": "2.4.3",
+  "version": "2.4.4",
   "author": "WuBarlynn",
   "section": "界面",
   "description": "Flyme 3.0 风格自由小窗（自研轻量引擎 2.1）：横竖屏自适应、边角扇形呼出、普通窗 / 迷你窗、横条上滑变迷你、迷你拖动/单击还原、全屏直接打开真实 App；无需 MilkyWay。",
@@ -100,7 +100,7 @@
     },
     {
       "kind": "note",
-      "title": "2.4.3 自研小窗引擎：键盘层改放到独立全屏键盘窗口（level 3002，随方向旋转，与 MilkyWay 一样），修复小窗内输入法不显示。"
+      "title": "2.4.4 自研小窗引擎：键盘层加入独立键盘窗口后强制定位/布局并在每次 tick 重应用全屏 frame，日志输出键盘层设置后 frame。"
     }
   ]
 }
