@@ -1,5 +1,5 @@
 // 魅族小窗全手势 (Meizu Freeform) for jinsb
-// 2.5 自研轻量小窗引擎（presentationView + 键盘焦点锁）：
+// 2.6 自研轻量小窗引擎（固定场景画布 + 可打断的原生动画）：
 //   - 用 SpringBoard 的 UIScenePresentationManager 托管 App 实时画面，不依赖 MilkyWay / PullOverX；
 //   - 宿主窗口按 activeInterfaceOrientation 旋转，横屏 / 竖屏共用一套屏幕坐标；
 //   - 画面等比缩放，迷你窗 / 普通窗切换用原生 CASpringAnimation；
@@ -26,6 +26,7 @@ var iconCache = {};
 var errLogged = {};
 var allAppsCache = null;
 var pendingOpens = {};
+var lastDisplay = null;
 var feedbackGenerator = null;
 var gestureTargetObj = null;
 var tickTimer = null;
@@ -217,24 +218,18 @@ function applyOrientation(force) {
   hideMenu();
   for (var i = 0; i < windows.length; i++) {
     var win = windows[i];
-    if (win.scene) {
-      var sz = sceneSize(win.scene);
-      if (sz && sz[0] > 0 && sz[1] > 0) { win.sceneSize = sz; win.aspect = sz[1] / sz[0]; }
-    }
+    if (win.closing) continue;
     stopAnim(win);
+    win.handlePan = win.miniDrag = win.earPan = null;
+    resizeCanvas(win);
     if (win.mode === "docked") {
+      applyFrame(win, dockFrame(win), "docked");
       showEar(win);
-      updateChrome(win, win.mode);
-    } else if (win.mode === "mini") {
-      win.miniPos = null;
-      var mf = placeMiniAtSide(win);
-      applyFrame(win, mf, "mini", true);
-      updateChrome(win, "mini");
     } else {
-      var nf = computeNormalFrame(win);
-      applyFrame(win, nf, "normal", true);
-      updateChrome(win, "normal");
+      if (win.mode === "mini") win.miniPos = null;
+      applyFrame(win, targetFrame(win, win.mode), win.mode);
     }
+    updateChrome(win, win.mode);
   }
   orderOverlays();
   log("[魅族小窗] 方向 " + currentOrient + " 屏幕 " + Math.round(sr[2]) + "x" + Math.round(sr[3]) +
@@ -243,56 +238,55 @@ function applyOrientation(force) {
 }
 
 // ---------------- 动画 ----------------
-function springTransform(layer, from, to, damping, stiffness, duration, key) {
+// 图层的 transform 是 CATransform3D。分开动画 position 和标量 scale，
+// 避免把 CGAffineTransform 当作图层矩阵传入，也不需要 JS 逐帧跑定时器。
+function animateProperty(layer, key, path, from, to, duration, spring) {
   if (!layer) return;
-  safe("springAnim", function () {
-    var NSValue = C("NSValue"), CASpring = C("CASpringAnimation");
-    if (!NSValue || !CASpring) return;
-    var fw = to[2], fh = to[3];
-    if (!(fw > 0 && fh > 0)) return;
-    var sx = from[2] / fw, sy = from[3] / fh;
-    var tx = (from[0] + from[2] / 2) - (to[0] + to[2] / 2);
-    var ty = (from[1] + from[3] / 2) - (to[1] + to[3] / 2);
-    if (Math.abs(sx - 1) < 0.003 && Math.abs(sy - 1) < 0.003 && Math.abs(tx) < 0.5 && Math.abs(ty) < 0.5) return;
-    var anim = CASpring.animationWithKeyPath_("transform");
-    anim.setFromValue_(NSValue.valueWithCGAffineTransform_([sx, 0, 0, sy, tx, ty]));
-    anim.setToValue_(NSValue.valueWithCGAffineTransform_([1, 0, 0, 1, 0, 0]));
-    anim.setDamping_(damping || 26);
-    anim.setStiffness_(stiffness || 250);
-    anim.setMass_(1);
-    anim.setInitialVelocity_(0);
-    anim.setDuration_(duration || 0.45);
-    layer.addAnimation_forKey_(anim, key || "meizu.anim");
+  function add(useSpring) {
+    var Type = C(useSpring ? "CASpringAnimation" : "CABasicAnimation");
+    if (!Type) return false;
+    var anim = Type.animationWithKeyPath_(path);
+    if (!anim) return false;
+    anim.setFromValue_(from);
+    anim.setToValue_(to);
+    if (useSpring) {
+      var speed = 0.42 / duration;
+      anim.setMass_(1);
+      anim.setDamping_(30 * speed);
+      anim.setStiffness_(360 * speed * speed);
+    }
+    anim.setDuration_(duration);
+    layer.addAnimation_forKey_(anim, key);
+    return true;
+  }
+  if (spring && safe("spring." + path, function () { return add(true); }, false)) return;
+  safe("basic." + path, function () { add(false); });
+}
+function animatePosition(layer, from, to, duration) {
+  if (Math.abs(from[0] - to[0]) < 0.25 && Math.abs(from[1] - to[1]) < 0.25) return;
+  safe("animatePosition", function () {
+    var V = C("NSValue");
+    animateProperty(layer, "meizu.pos", "position", V.valueWithCGPoint_(from), V.valueWithCGPoint_(to), duration, true);
   });
+}
+function animateScale(layer, from, to, duration) {
+  if (Math.abs(from - to) > 0.0001) animateProperty(layer, "meizu.scale", "transform.scale", from, to, duration, true);
 }
 function popIn(view, scale) {
-  if (!view) return;
-  safe("popIn", function () {
-    var NSValue = C("NSValue"), CASpring = C("CASpringAnimation");
-    if (!NSValue || !CASpring) return;
-    var s = scale || 0.4;
-    var anim = CASpring.animationWithKeyPath_("transform");
-    anim.setFromValue_(NSValue.valueWithCGAffineTransform_([s, 0, 0, s, 0, 0]));
-    anim.setToValue_(NSValue.valueWithCGAffineTransform_([1, 0, 0, 1, 0, 0]));
-    anim.setDamping_(18);
-    anim.setStiffness_(260);
-    anim.setMass_(1);
-    anim.setInitialVelocity_(0);
-    anim.setDuration_(0.42);
-    view.layer().addAnimation_forKey_(anim, "meizu.pop");
-  });
+  if (view) animateScale(view.layer(), scale || 0.4, 1, 0.32);
 }
 function fadeIn(view, duration) {
-  if (!view) return;
-  safe("fadeIn", function () {
-    var CABasic = C("CABasicAnimation");
-    if (!CABasic) return;
-    var anim = CABasic.animationWithKeyPath_("opacity");
-    anim.setFromValue_(0);
-    anim.setToValue_(1);
-    anim.setDuration_(duration || 0.18);
-    view.layer().addAnimation_forKey_(anim, "meizu.fade");
-  });
+  if (view) animateProperty(view.layer(), "meizu.fade", "opacity", 0, 1, duration || 0.16, false);
+}
+function withTransaction(fn) {
+  var tx = C("CATransaction");
+  var began = tx && safe("begin", function () { tx.begin(); return true; }, false);
+  try {
+    if (began) safe("disableActions", function () { tx.setDisableActions_(true); });
+    fn();
+  } finally {
+    if (began) safe("commit", function () { tx.commit(); });
+  }
 }
 
 // ---------------- 应用信息与图标 ----------------
@@ -459,7 +453,7 @@ function ensureHost() {
   refreshCornerVisibility();
   if (!errLogged.hostReady) {
     errLogged.hostReady = true;
-    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.5）");
+    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.6）");
   }
   return true;
 }
@@ -553,7 +547,6 @@ function refreshCornerVisibility() {
       var sc = screenRect();
       var key = Math.round(sc[2]) + "x" + Math.round(sc[3]);
       if (sideBarKey !== key) { sideBarKey = key; layoutSideBar(); }
-      bringFront(sideBar);
     }
   }
 }
@@ -573,82 +566,32 @@ function orderOverlays() {
 }
 
 // ---------------- 窗口几何 / 动画 ----------------
-function rebuildPresentation(win) {
-  if (!win || !win.box || !win.scene) return false;
-  var oldP = win.presenter, oldV = win.pview;
-  safe("rebuildStop", function () { if (oldP) { oldP.deactivate(); oldP.invalidate(); } });
-  if (oldV) removeView(oldV);
-  setSceneForeground(win.scene, true);
-  var presenter = safe("rebuildPresenter", function () {
-    return win.scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + win.id + "." + (++win.presenterSeq));
-  }, null);
-  if (!presenter) return false;
-  safe("rebuildActivate", function () { presenter.activate(); });
-  var pview = safe("rebuildPView", function () { return presenter.presentationView(); }, null);
-  if (!pview) { safe("rebuildFail", function () { presenter.deactivate(); presenter.invalidate(); }); return false; }
-  safe("rebuildCtx", function () {
-    if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
-    var ctx = presenter.presentationContext().mutableCopy();
-    if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
-    if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
-    pview.setCurrentPresentationContext_(ctx);
-  });
-  pview.setHidden_(false);
-  win.box.addSubview_(pview);
-  if (win.miniOverlay) safe("rebuildOverlay", function () { win.box.bringSubviewToFront_(win.miniOverlay); });
-  win.presenter = presenter;
-  win.pview = pview;
-  layoutContent(win, win.frame[2], win.frame[3]);
-  return true;
-}
-function sceneSize(scene) {
+function sceneSize(scene, fallback) {
   var sz = null;
   safe("sceneSize", function () {
     var f = scene.settings().frame();
     if (f && Number(f[2]) > 0 && Number(f[3]) > 0) sz = [Number(f[2]), Number(f[3])];
   });
-  if (!sz) { var sc = screenRect(); sz = [sc[2], sc[3]]; }
+  if (!sz) { var sc = screenRect(); sz = fallback || [sc[2], sc[3]]; }
   return sz;
-}
-function bubbleBaseLong() {
-  var sc = screenRect(), long = Math.max(sc[2], sc[3]);
-  var k = String(P("bubbleSize", "中"));
-  var frac = k === "小" ? 0.27 : (k === "大" ? 0.43 : 0.35);
-  return Math.round(long * frac);
 }
 function miniSizeFor(win) {
   var sc = screenRect(), w = sc[2], h = sc[3];
   var aspect = win.aspect || h / w;
-  var L = bubbleBaseLong();
-  var bw, bh;
-  if (aspect >= 1) {
-    bh = L; bw = Math.round(bh / aspect);
-    var maxBh = Math.round(h * 0.78);
-    if (bh > maxBh) { bh = maxBh; bw = Math.round(bh / aspect); }
-    if (bw > w * 0.5) { bw = Math.round(w * 0.5); bh = Math.round(bw * aspect); }
-  } else {
-    bw = L; bh = Math.round(bw * aspect);
-    var maxBw = Math.round(w * 0.58);
-    if (bw > maxBw) { bw = maxBw; bh = Math.round(bw * aspect); }
-    if (bh > h * 0.72) { bh = Math.round(h * 0.72); bw = Math.round(bh / aspect); }
-  }
-  bw = Math.max(48, bw); bh = Math.max(48, bh);
-  return [bw, bh];
+  var key = win.sizeKey || String(P("bubbleSize", "中"));
+  // 先求最大档，再按比例缩小。横屏 App 竖屏显示时三档也能拉开差距。
+  var long = Math.max(w, h) * 0.43;
+  var maxWidth = aspect >= 1 ? Math.min(w * 0.5, h * 0.78 / aspect, long / aspect)
+                            : Math.min(w * 0.58, h * 0.72 / aspect, long);
+  var width = maxWidth * (key === "小" ? 27 : (key === "大" ? 43 : 35)) / 43;
+  return [width, width * aspect];
 }
 function computeNormalFrame(win) {
   var sc = screenRect(), w = sc[2], h = sc[3];
   var aspect = win.aspect || h / w;
-  var nw = Math.round(w * 0.86), nh = Math.round(nw * aspect);
-  var land = isLandscape();
-  var maxH = Math.round(h * (land ? 0.88 : 0.74));
-  if (nh > maxH) { nh = maxH; nw = Math.round(nh / aspect); }
-  var maxW = Math.round(w * (land ? 0.88 : 0.9));
-  if (nw > maxW) { nw = maxW; nh = Math.round(nw * aspect); }
-  var nx = Math.round((w - nw) / 2);
-  var ny = Math.round((h - nh) / 2 - h * 0.02);
-  if (ny < 16) ny = 16;
-  if (ny + nh > h - 16) ny = h - 16 - nh;
-  return [nx, ny, nw, nh];
+  var nw = Math.min(w * 0.86, h * (isLandscape() ? 0.88 : 0.74) / aspect);
+  var nh = nw * aspect;
+  return [(w - nw) / 2, clamp((h - nh) / 2 - h * 0.02, 16, h - nh - 16), nw, nh];
 }
 function computeMiniFrame(win) {
   var sc = screenRect(), w = sc[2], h = sc[3];
@@ -661,77 +604,115 @@ function computeMiniFrame(win) {
     var y = Math.round(h * 0.58);
     if (y + bh > h - 44) y = h - bh - 44;
     if (y < 32) y = 32;
+    // 多个普通窗一起收起时优先分居两侧，第三个使用上方空位。
+    var other = w - bw - x;
+    var slots = [[x, y], [other, y], [x, 44], [other, 44]];
+    var leastOverlap = Infinity;
+    for (var i = 0; i < slots.length; i++) {
+      var pos = slots[i], overlap = 0;
+      for (var j = 0; j < windows.length; j++) {
+        var item = windows[j];
+        if (item === win || item.mode !== "mini" || item.closing) continue;
+        var f = item.frame;
+        var dx = Math.min(pos[0] + bw, f[0] + f[2]) - Math.max(pos[0], f[0]);
+        var dy = Math.min(pos[1] + bh, f[1] + f[3]) - Math.max(pos[1], f[1]);
+        if (dx > 0 && dy > 0) overlap += dx * dy;
+      }
+      if (overlap < leastOverlap) { x = pos[0]; y = pos[1]; leastOverlap = overlap; }
+      if (!overlap) break;
+    }
     win.miniPos = [x, y];
   }
   var mx = clamp(win.miniPos[0], 8, w - bw - 8);
   var my = clamp(win.miniPos[1], 28, h - bh - 36);
-  return [Math.round(mx), Math.round(my), bw, bh];
+  win.miniPos = [mx, my];
+  return [mx, my, bw, bh];
 }
-function placeMiniAtSide(win) {
-  win.miniPos = null;
-  return computeMiniFrame(win);
+function targetFrame(win, mode) {
+  return mode === "mini" ? computeMiniFrame(win) : computeNormalFrame(win);
 }
-function layoutContent(win, boxW, boxH) {
-  if (!win || !win.pview) return;
-  var sw = win.sceneSize[0], sh = win.sceneSize[1];
-  if (!(sw > 0 && sh > 0 && boxW > 0 && boxH > 0)) return;
-  safe("layoutContent", function () {
-    var scale = Math.min(boxW / sw, boxH / sh);
-    win.pview.setTransform_([1, 0, 0, 1, 0, 0]);
-    win.pview.setBounds_([0, 0, sw, sh]);
-    win.pview.setCenter_([boxW / 2, boxH / 2]);
-    win.pview.setTransform_([scale, 0, 0, scale, 0, 0]);
-  });
+function centerOf(f) { return [f[0] + f[2] / 2, f[1] + f[3] / 2]; }
+function centeredFrame(c, w, h) { return [c[0] - w / 2, c[1] - h / 2, w, h]; }
+function dockFrame(win) {
+  var f = computeMiniFrame(win);
+  f[0] = win.dockSide === "left" ? -f[2] - 8 : screenRect()[2] + 8;
+  return f;
 }
-function applyFrame(win, f, mode, final) {
-  if (!win || !win.box) return;
-  win.frame = [Number(f[0]), Number(f[1]), Number(f[2]), Number(f[3])];
-  if (mode !== "docked") {
-    safe("boxFrame", function () {
-      win.box.setTransform_([1, 0, 0, 1, 0, 0]);
-      win.box.setFrame_(win.frame);
-    });
+// presentationView 一直保持场景原尺寸，只有实际场景尺寸变化才重排。
+function resizeCanvas(win, sz) {
+  sz = sz || sceneSize(win.scene, win.sceneSize);
+  if (sz[0] === win.sceneSize[0] && sz[1] === win.sceneSize[1]) return;
+  win.sceneSize = sz;
+  win.aspect = sz[1] / sz[0];
+  var bounds = [0, 0, sz[0], sz[1]];
+  win.box.setBounds_(bounds);
+  setFrameSafe(win.pview, bounds);
+  setFrameSafe(win.miniOverlay, bounds);
+}
+function applyFrame(win, f, mode) {
+  var scale = f[2] / win.sceneSize[0];
+  if (!(scale > 0)) return;
+  var radius = Math.min(0.23 * Math.min(f[2], f[3]), mode === "normal" ? 26 : 20) / scale;
+  if (win.miniHidden !== (mode !== "mini")) {
+    win.miniHidden = mode !== "mini";
+    setHidden(win.miniOverlay, win.miniHidden);
   }
-  if (win.miniOverlay) {
-    var miniHide = (mode !== "mini");
-    if (win.miniHidden !== miniHide) {
-      win.miniHidden = miniHide;
-      safe("miniVis", function () { win.miniOverlay.setHidden_(miniHide); });
-    }
-  }
-  var radius = mode === "mini" ? 20 : 26;
   if (win.appliedRadius !== radius) {
     win.appliedRadius = radius;
-    safe("boxRadius", function () {
-      win.box.layer().setCornerRadius_(radius);
-      win.box.layer().setMasksToBounds_(true);
-    });
+    win.box.layer().setCornerRadius_(radius);
   }
-  if (final) {
-    layoutContent(win, win.frame[2], win.frame[3]);
-    if (win.miniOverlay) safe("miniFrame", function () { win.miniOverlay.setFrame_([0, 0, win.frame[2], win.frame[3]]); });
+  if (win.scale !== scale) {
+    win.scale = scale;
+    win.box.setTransform_([scale, 0, 0, scale, 0, 0]);
   }
+  win.box.setCenter_(centerOf(f));
+  win.frame = f.slice();
+}
+function visibleFrame(win) {
+  if (win.motionUntil > Date.now()) {
+    var f = safe("visibleFrame", function () {
+      var layer = win.box.layer().presentationLayer();
+      return layer && layer.frame();
+    }, null);
+    if (f && f[2] > 0 && f[3] > 0 && isFinite(f[0]) && isFinite(f[1])) return [f[0], f[1], f[2], f[3]];
+  }
+  return win.frame.slice();
 }
 function stopAnim(win) {
-  if (!win) return;
-  if (win.box) safe("animRemove", function () { win.box.layer().removeAnimationForKey_("meizu.box"); });
-  win.chromeToken = (win.chromeToken || 0) + 1;
+  if (!win.motionUntil) return;
+  if (win.motionUntil > Date.now()) {
+    safe("animRemove", function () {
+      var layer = win.box.layer();
+      layer.removeAnimationForKey_("meizu.pos");
+      layer.removeAnimationForKey_("meizu.scale");
+      layer.removeAnimationForKey_("meizu.radius");
+      var views = win.chromeViews || [];
+      for (var i = 0; i < views.length; i++) if (views[i]) views[i].layer().removeAnimationForKey_("meizu.pos");
+    });
+  }
+  win.motionUntil = 0;
 }
-function animateWin(win, to, mode, done, fromRect) {
-  if (!win || !win.box) return;
-  stopAnim(win);
-  hideChrome(win);
-  var from = (fromRect && fromRect.length === 4) ? fromRect.slice() : win.frame.slice();
-  var token = win.chromeToken;
-  applyFrame(win, to, mode, true);
-  springTransform(win.box.layer(), from, to, 26, 250, 0.46, "meizu.box");
-  after(0.40, function () {
-    if (windows.indexOf(win) < 0) return;
-    if (win.chromeToken !== token || win.mode !== mode) return;
-    layoutContent(win, win.frame[2], win.frame[3]);
-    updateChrome(win, win.mode);
+function animateWin(win, to, openingFrame, duration) {
+  var from = openingFrame || visibleFrame(win);
+  var dt = duration || 0.42;
+  ensureChrome(win);
+  withTransaction(function () {
+    stopAnim(win);
+    var layer = win.box.layer();
+    var radius = win.appliedRadius;
+    applyFrame(win, to, win.mode);
+    if (openingFrame) {
+      holder.addSubview_(win.box);
+      fadeIn(win.box, 0.14);
+    }
+    animatePosition(layer, centerOf(from), centerOf(to), dt);
+    animateScale(layer, from[2] / win.sceneSize[0], win.scale, dt);
+    if (radius && Math.abs(radius - win.appliedRadius) > 0.1) {
+      animateProperty(layer, "meizu.radius", "cornerRadius", radius, win.appliedRadius, dt, true);
+    }
+    updateChrome(win, win.mode, from, dt);
+    win.motionUntil = Date.now() + dt * 1000;
   });
-  if (done) done();
 }
 
 // ---------------- 窗口悬浮控件 ----------------
@@ -766,17 +747,14 @@ function makeHandleView() {
 }
 function ensureChrome(win) {
   if (win.chromeViews) return;
-  var views = [];
   win.handle = makeHandleView();
   if (win.handle) {
     addGesture("UITapGestureRecognizer", "meizu.handle.tap." + win.id, win.handle);
     addGesture("UIPanGestureRecognizer", "meizu.handle.pan." + win.id, win.handle);
-    views.push(win.handle);
   }
   win.miniClose = makeChromeView([0, 0, 28, 28], "×", white(0.96), 14);
   if (win.miniClose) {
     addGesture("UITapGestureRecognizer", "meizu.minclose." + win.id, win.miniClose);
-    views.push(win.miniClose);
   }
   win.miniBar = uiView([0, 0, 84, 26], rgb(0.06, 0.06, 0.08, 0.62), 13);
   if (win.miniBar) {
@@ -790,9 +768,8 @@ function ensureChrome(win) {
     safe("miniBarHide", function () { win.miniBar.setHidden_(true); });
     addGesture("UIPanGestureRecognizer", "meizu.mini.drag." + win.id, win.miniBar);
     addGesture("UITapGestureRecognizer", "meizu.mini.bartap." + win.id, win.miniBar);
-    views.push(win.miniBar);
   }
-  win.chromeViews = views;
+  win.chromeViews = [win.handle, win.miniClose, win.miniBar];
   win._chromeShow = [false, false, false];
 }
 function hideChrome(win) {
@@ -804,74 +781,39 @@ function hideChrome(win) {
     }
   }
 }
-function syncMiniChrome(win) {
-  if (!win || !win.chromeViews) return;
+function controlCenter(f, index) {
   var sc = screenRect(), w = sc[2], h = sc[3];
-  if (win.miniClose) setFrameSafe(win.miniClose, [clamp(Math.round(win.frame[0] + win.frame[2] - 30), 2, Math.max(2, w - 30)), clamp(Math.round(win.frame[1] + 4), 2, Math.max(2, h - 30)), 28, 28]);
-  if (win.miniBar) {
-    var barX = clamp(Math.round(win.frame[0] + win.frame[2] / 2 - 42), 4, Math.max(4, w - 88));
-    var barY = Math.round(win.frame[1] - 26);
-    if (barY < 4) barY = 4;
-    setFrameSafe(win.miniBar, [barX, barY, 84, 26]);
-  }
+  var midX = f[0] + f[2] / 2;
+  if (index === 1) return [clamp(f[0] + f[2] - 16, 16, w - 16), clamp(f[1] + 18, 16, h - 16)];
+  if (index === 2) return [clamp(midX, 46, w - 46), Math.max(17, f[1] - 13)];
+  if (isLandscape()) return [Math.min(w - 21, f[0] + f[2] + 23), clamp(f[1] + f[3] / 2, 82, h - 82)];
+  return [clamp(midX, 86, w - 86), Math.min(h - 23, f[1] + f[3] + 25)];
 }
-function updateChrome(win, mode) {
-  if (!win || !holder || !active) return;
+function syncMiniChrome(win) {
+  if (win.miniClose) win.miniClose.setCenter_(controlCenter(win.frame, 1));
+  if (win.miniBar) win.miniBar.setCenter_(controlCenter(win.frame, 2));
+}
+function updateChrome(win, mode, from, duration) {
+  if (!win || !holder || !active || win.closing) return;
   ensureChrome(win);
-  var sc = screenRect(), w = sc[2], h = sc[3];
-  var show = [false, false, false];
-  var frames = [null, null, null];
-  var handleVertical = false, handleCX = 0, handleCY = 0;
-  if (switchOn && P("enabled", true)) {
-    if (mode === "normal") {
-      show[0] = true;
-      if (isLandscape()) {
-        handleVertical = true;
-        var cy = clamp(win.frame[1] + win.frame[3] / 2, 82, Math.max(82, h - 82));
-        var leftSpace = win.frame[0];
-        var rightSpace = w - (win.frame[0] + win.frame[2]);
-        if (rightSpace >= leftSpace) handleCX = Math.min(w - 21, win.frame[0] + win.frame[2] + 23);
-        else handleCX = Math.max(21, win.frame[0] - 23);
-        handleCY = cy;
-      } else {
-        var hw = 160, hh = 38;
-        var hx = clamp(Math.round(win.frame[0] + win.frame[2] / 2 - hw / 2), 6, Math.max(6, w - hw - 6));
-        var hy = Math.round(win.frame[1] + win.frame[3] + 6);
-        if (hy + hh > h - 4) hy = h - hh - 4;
-        if (hy < win.frame[1] + win.frame[3] - hh + 8) hy = win.frame[1] + win.frame[3] - hh + 8;
-        frames[0] = [hx, hy, hw, hh];
-      }
-    } else if (mode === "mini") {
-      show[1] = true;
-      show[2] = true;
-      frames[1] = [clamp(Math.round(win.frame[0] + win.frame[2] - 30), 2, Math.max(2, w - 30)), clamp(Math.round(win.frame[1] + 4), 2, Math.max(2, h - 30)), 28, 28];
-      var barX = clamp(Math.round(win.frame[0] + win.frame[2] / 2 - 42), 4, Math.max(4, w - 88));
-      var barY = Math.round(win.frame[1] - 26);
-      if (barY < 4) barY = 4;
-      frames[2] = [barX, barY, 84, 26];
-    }
-  }
+  var show = [mode === "normal", mode === "mini", mode === "mini"];
   for (var i = 0; i < win.chromeViews.length; i++) {
     var v = win.chromeViews[i];
     if (!v) continue;
-    if (i === 0 && handleVertical && show[i]) {
-      safe("chromePosV", function (vv, cx, cy) {
-        return function () {
-          vv.setTransform_([1, 0, 0, 1, 0, 0]);
-          vv.setBounds_([0, 0, 160, 38]);
-          vv.setCenter_([cx, cy]);
-          vv.setTransform_([0, 1, -1, 0, 0, 0]);
-        };
-      }(v, handleCX, handleCY));
-    } else if (frames[i] && show[i]) {
-      safe("chromePos", function (vv, ff) { return function () { vv.setTransform_([1, 0, 0, 1, 0, 0]); vv.setFrame_(ff); }; }(v, frames[i]));
+    if (show[i]) {
+      if (i === 0 && win.handleVertical !== isLandscape()) {
+        win.handleVertical = isLandscape();
+        v.setTransform_(win.handleVertical ? [0, 1, -1, 0, 0, 0] : [1, 0, 0, 1, 0, 0]);
+      }
+      var center = controlCenter(win.frame, i);
+      v.setCenter_(center);
+      if (from) animatePosition(v.layer(), controlCenter(from, i), center, duration);
     }
     if (win._chromeShow[i] !== show[i]) {
       win._chromeShow[i] = show[i];
       setHidden(v, !show[i]);
-      if (show[i]) safe("chromeFade", function (vv) { return function () { vv.setAlpha_(0); var CABasic = C("CABasicAnimation"); if (CABasic) { var a = CABasic.animationWithKeyPath_("opacity"); a.setFromValue_(0); a.setToValue_(1); a.setDuration_(0.18); vv.layer().addAnimation_forKey_(a, "meizu.fade"); } vv.setAlpha_(1); }; }(v));
+      if (show[i]) fadeIn(v, 0.18);
     }
-    if (show[i]) bringFront(v);
   }
 }
 function removeChrome(win) {
@@ -911,10 +853,9 @@ function showEar(win) {
   var sc = screenRect(), w = sc[2], h = sc[3];
   var ew = 32, eh = 64;
   var side = win.dockSide || "right";
-  var y = win.frame ? win.frame[1] : Math.round(h * 0.6);
+  var y = win.miniPos ? win.miniPos[1] : Math.round(h * 0.6);
   y = clamp(y, 36, h - eh - 46);
   var x = side === "left" ? 0 : w - ew;
-  win.earRect = [x, y, ew, eh];
   safe("earFrame", function () { win.earView.setTransform_([1, 0, 0, 1, 0, 0]); win.earView.setFrame_([x, y, ew, eh]); });
   if (win.earArrow) safe("earArrow", function () { win.earArrow.setText_(side === "left" ? "›" : "‹"); });
   if (win.earIcon) {
@@ -922,8 +863,6 @@ function showEar(win) {
     if (img) safe("earImg", function () { win.earIcon.setImage_(img); });
   }
   setHidden(win.earView, false);
-  bringFront(win.earView);
-  orderOverlays();
   popIn(win.earView, 0.7);
 }
 
@@ -931,78 +870,52 @@ function showEar(win) {
 function updateOutside() {
   if (!outsideView) return;
   var anyNormal = false;
-  for (var i = 0; i < windows.length; i++) if (windows[i].mode === "normal") anyNormal = true;
+  for (var i = 0; i < windows.length; i++) if (windows[i].mode === "normal" && !windows[i].closing) anyNormal = true;
   var pref = String(P("outsideTap", "单击关闭"));
   var show = active && anyNormal && pref !== "不关闭";
   setHidden(outsideView, !show);
-  if (show) orderOverlays();
 }
-function updateWindowFrameForMode(win, mode) {
-  if (mode === "mini") return computeMiniFrame(win);
-  return computeNormalFrame(win);
-}
-function setMode(win, mode, animate, done, fromRect) {
-  if (!win || windows.indexOf(win) < 0) return;
-  if (!holder) return;
+function setMode(win, mode, animate) {
+  if (!holder || !win || win.closing || windows.indexOf(win) < 0) return;
   if (mode === "full") { openAppFull(win); return; }
   var oldMode = win.mode;
-  if (oldMode === mode) {
-    var f0 = updateWindowFrameForMode(win, mode);
-    if (animate) animateWin(win, f0, mode, done, fromRect);
-    else { stopAnim(win); applyFrame(win, f0, mode, true); updateChrome(win, mode); if (done) done(); }
-    return;
-  }
-  if (oldMode === "mini") {
-    var scm = screenRect();
-    win.miniPos = [clamp(win.frame[0], 8, scm[2] - win.frame[2] - 8), clamp(win.frame[1], 28, scm[3] - win.frame[3] - 36)];
-  }
-  if (mode === "docked") {
-    stopAnim(win);
-    var ssc = screenRect();
-    var dmw = win.frame[2], dmh = win.frame[3];
-    win.dockSide = win.dockSide || (win.frame[0] + win.frame[2] / 2 < ssc[2] / 2 ? "left" : "right");
-    var dfy = clamp(win.frame[1], 36, ssc[3] - dmh - 46);
-    win.miniPos = [win.dockSide === "left" ? 10 : ssc[2] - dmw - 10, dfy];
-    win.frame = [win.miniPos[0], dfy, dmw, dmh];
-    win.mode = "docked";
-    hideChrome(win);
-    safe("dockOffscreen", function () {
-      win.box.setTransform_([1, 0, 0, 1, 0, 0]);
-      win.box.setHidden_(false);
-      win.box.setFrame_([-3000, -3000, dmw, dmh]);
-    });
-    showEar(win);
-    updateOutside();
-    orderOverlays();
-    return;
-  }
-  if (oldMode === "docked") {
-    if (win.earView) setHidden(win.earView, true);
-    setSceneForeground(win.scene, true);
-    if (win.presenter) safe("restoreAct", function () { win.presenter.activate(); });
-    if (win.pview) safe("restorePView", function () { win.pview.setHidden_(false); });
-    safe("boxShow", function () { win.box.setHidden_(false); });
-  }
-  if (mode === "mini") {
-    var sc = screenRect();
-    win.miniSide = (win.frame[0] + win.frame[2] / 2 < sc[2] / 2) ? "left" : "right";
-    if (win.miniSide === "left" && win.frame[0] + win.frame[2] / 2 >= sc[2] / 2) win.miniSide = "right";
-  }
+  win.handlePan = win.miniDrag = win.earPan = null;
   win.mode = mode;
-  var target = (mode === "mini") ? placeMiniAtSide(win) : updateWindowFrameForMode(win, mode);
-  if (win.earView) setHidden(win.earView, true);
-  safe("boxShow2", function () { win.box.setHidden_(false); });
-  bringFront(win.box);
+  if (mode !== "normal") releaseKeyboard(win);
+  if (oldMode === "docked" && win.earView) setHidden(win.earView, true);
+  var target;
+  if (mode === "docked") {
+    var sc = screenRect(), sz = miniSizeFor(win);
+    win.miniSide = win.dockSide || win.miniSide;
+    win.miniPos = [win.miniSide === "left" ? 10 : sc[2] - sz[0] - 10, win.frame[1]];
+    target = dockFrame(win);
+  } else {
+    target = targetFrame(win, mode);
+    if (oldMode !== mode) bringFront(win.box);
+  }
+  if (animate) animateWin(win, target, null, mode === "docked" ? 0.28 : 0.42);
+  else {
+    stopAnim(win);
+    applyFrame(win, target, mode);
+    updateChrome(win, mode);
+  }
+  if (mode === "docked") showEar(win);
+  if (mode === "normal") {
+    if (oldMode !== "normal") lastDisplay = null;
+    if (!lastDisplay) observeDisplay();
+    ensureKeyboardLock(win);
+  }
   updateOutside();
   orderOverlays();
-  if (animate) {
-    animateWin(win, target, mode, done, fromRect);
-  } else {
-    stopAnim(win);
-    applyFrame(win, target, mode, true);
-    updateChrome(win, mode);
-    if (done) done();
-  }
+}
+function resizeMini(win) {
+  if (win.mode !== "mini" || win.closing || win.miniDrag) return;
+  var old = win.frame, size = miniSizeFor(win);
+  if (Math.abs(old[2] - size[0]) < 0.1 && Math.abs(old[3] - size[1]) < 0.1) return;
+  // 贴近哪一边就固定哪一边，避免改尺寸时横向漂移。
+  var right = centerOf(old)[0] > screenRect()[2] / 2;
+  win.miniPos = [old[0] + (right ? old[2] - size[0] : 0), old[1]];
+  setMode(win, "mini", true);
 }
 function bringWindowToFront(win) {
   if (!win || windows.indexOf(win) < 0) return;
@@ -1027,15 +940,109 @@ function sceneOf(bundle) {
     return null;
   }, null);
 }
-function setSceneForeground(scene, value) {
-  if (!scene) return;
-  safe("setFG", function () {
-    var settings = scene.settings().mutableCopy();
-    if (settings.respondsToSelector_("setForeground:")) settings.setForeground_(!!value);
-    if (value && settings.respondsToSelector_("setOccluded:")) settings.setOccluded_(false);
-    if (value && settings.respondsToSelector_("setDeactivationReasons:")) settings.setDeactivationReasons_(0);
-    scene.updateSettings_withTransitionContext_(settings, null);
+// 只维护正在托管的场景。系统发来的其他设置（尤其方向、尺寸）原样保留。
+function activeSettings(settings) {
+  if (!settings) return null;
+  var background = settings.respondsToSelector_("isForeground") && !settings.isForeground();
+  var occluded = settings.respondsToSelector_("isOccluded") && settings.isOccluded();
+  var deactivated = settings.respondsToSelector_("deactivationReasons") && Number(settings.deactivationReasons()) !== 0;
+  if (!background && !occluded && !deactivated) return null;
+  var copy = settings.mutableCopy();
+  if (!copy) return null;
+  if (copy.respondsToSelector_("setForeground:")) copy.setForeground_(true);
+  if (copy.respondsToSelector_("setOccluded:")) copy.setOccluded_(false);
+  if (copy.respondsToSelector_("setDeactivationReasons:")) copy.setDeactivationReasons_(0);
+  return copy;
+}
+function maintainScene(win) {
+  return safe("maintainScene", function () {
+    var settings = win.scene.settings();
+    var next = activeSettings(settings);
+    if (next) {
+      if (settings.respondsToSelector_("isForeground") && !settings.isForeground()) win.forward = true;
+      win.scene.updateSettings_withTransitionContext_(next, null);
+    }
+    return settings;
   });
+}
+function releaseScene(win) {
+  if (!win.forward || !win.scene || frontBundle() === win.bundle) return;
+  safe("releaseScene", function () {
+    if (!win.scene.isValid()) return;
+    var settings = win.scene.settings().mutableCopy();
+    settings.setForeground_(false);
+    win.scene.updateSettings_withTransitionContext_(settings, null);
+  });
+}
+// 在系统提交后台设置前保住原画面，避免等到下一次轮询才拉起。
+// jinsb 的 orig 只替换传入的参数，保留原生 transitionContext 和 completion block。
+safe("sceneHook", function () {
+  hook("FBScene", "updateSettings:withTransitionContext:completion:", function (scene, orig, settings) {
+    if (!active || !windows.length || !settings) return orig();
+    var patch = safe("hostedSettings", function () {
+      for (var i = 0; i < windows.length; i++) {
+        var win = windows[i];
+        if (win.closing || !scene.isEqual_(win.scene)) continue;
+        if (isLockScreen()) return null;
+        var next = activeSettings(settings);
+        if (next && settings.respondsToSelector_("isForeground") && !settings.isForeground()) win.forward = true;
+        return next;
+      }
+      return null;
+    }, null);
+    return patch ? orig(patch) : orig();
+  });
+});
+
+function frontBundle() {
+  return safe("frontBundle", function () {
+    var app = appObj();
+    if (!app || !app.respondsToSelector_("_accessibilityFrontMostApplication")) return null;
+    var front = app.call("_accessibilityFrontMostApplication");
+    var id = front && front.bundleIdentifier();
+    return id && String(id) !== "com.apple.springboard" ? String(id) : null;
+  }, null);
+}
+function switcherVisible() {
+  return safe("switcher", function () {
+    var S = C("SBMainSwitcherViewController");
+    var controller = S && S.respondsToSelector_("sharedInstance") && S.sharedInstance();
+    return !!(controller && controller.respondsToSelector_("isMainSwitcherVisible") && controller.isMainSwitcherVisible());
+  }, false);
+}
+function observeDisplay() {
+  if (!active || (!windows.length && !Object.keys(pendingOpens).length) || isLockScreen()) {
+    lastDisplay = null;
+    return;
+  }
+  var home = isHomeScreen(), switcher = switcherVisible();
+  var front = home || switcher ? null : frontBundle();
+  var prev = lastDisplay;
+  // 切 App 的过渡帧可能暂时没有 front，不能据此推断用户已回桌面。
+  lastDisplay = { home: home, switcher: switcher, bundle: front || (!home && !switcher && prev ? prev.bundle : null) };
+  if (!prev || !((!prev.home && home) || (!prev.switcher && switcher) ||
+      (prev.bundle && front && prev.bundle !== front))) return;
+  hideFan(); hideMorePanel(); hideMenu();
+  outsideLastTap = 0;
+  Object.keys(pendingOpens).forEach(function (id) { pendingOpens[id].mode = "mini"; });
+  for (var i = 0; i < windows.length; i++) {
+    var win = windows[i];
+    if (win.mode === "normal" && !win.closing) setMode(win, "mini", true);
+  }
+}
+safe("frontHook", function () {
+  var app = appObj();
+  if (!app || !app.respondsToSelector_("frontDisplayDidChange:")) return;
+  hook("SpringBoard", "frontDisplayDidChange:", function (self, orig) {
+    var result = orig();
+    if (active && lastDisplay) after(0.02, observeDisplay);
+    return result;
+  });
+});
+function releaseKeyboard(win) {
+  if (win.keyboardLock) safe("unlockKeyboard", function () { win.keyboardLock.invalidate(); });
+  win.keyboardLock = null;
+  win.lockTries = 0;
 }
 function lockKeyboardForScene(scene) {
   if (!scene) return null;
@@ -1059,7 +1066,7 @@ function lockKeyboardForScene(scene) {
   return lock;
 }
 function ensureKeyboardLock(win) {
-  if (!win || !win.scene || win.keyboardLock) return;
+  if (!win || win.closing || win.mode !== "normal" || !win.scene || win.keyboardLock) return;
   if ((win.lockTries || 0) > 12) return;
   win.lockTries = (win.lockTries || 0) + 1;
   var lock = lockKeyboardForScene(win.scene);
@@ -1084,18 +1091,23 @@ function launchAppFull(bundle) {
     try {
       var app = C("UIApplication").sharedApplication();
       if (app.respondsToSelector_("launchApplicationWithIdentifier:suspended:")) {
-        ok = !!app.launchApplicationWithIdentifier_suspended_(bundle, false);
+        var launched = app.launchApplicationWithIdentifier_suspended_(bundle, false);
+        ok = launched !== false && launched !== 0;
       }
     } catch (e) { noteErr("launchFull", e); }
   }
   log("[魅族小窗] 全屏打开 " + appDisplayName(bundle) + (ok ? "" : "（启动调用失败）"));
+  return ok;
 }
 function openAppFull(win) {
   if (!win || windows.indexOf(win) < 0) return;
   var bundle = win.bundle;
-  closeWin(win);
   vibrate(1);
-  launchAppFull(bundle);
+  if (launchAppFull(bundle)) closeWin(win, true);
+  else {
+    animateWin(win, targetFrame(win, win.mode));
+    toast("无法全屏打开 " + appDisplayName(bundle));
+  }
 }
 function openAppInWindow(bundle, mode, origin) {
   if (!active || !holder || !bundle) return;
@@ -1104,19 +1116,18 @@ function openAppInWindow(bundle, mode, origin) {
   for (var i = 0; i < windows.length; i++) {
     if (windows[i].bundle === bundle) {
       var exist = windows[i];
+      if (exist.closing) { closeWin(exist); break; }
       bringWindowToFront(exist);
-      if (exist.mode === "docked") setMode(exist, "mini", true);
-      if (exist.mode === "mini") setMode(exist, "normal", true);
+      if (exist.mode !== "normal") setMode(exist, "normal", true);
       return;
     }
   }
   if (pendingOpens[bundle]) return;
-  var maxWins = Math.round(Number(P("maxWindows", 2)));
-  if (!(maxWins >= 1)) maxWins = 2;
-  while (windows.length >= maxWins) closeWin(windows[0]);
   var scene = sceneOf(bundle);
   if (scene) { createWin(bundle, scene, mode || "normal", origin); return; }
-  pendingOpens[bundle] = true;
+  var request = { mode: mode || "normal" };
+  pendingOpens[bundle] = request;
+  if (!lastDisplay) observeDisplay();
   var launched = false;
   try {
     C("UIApplication").sharedApplication().launchApplicationWithIdentifier_suspended_(bundle, true);
@@ -1125,10 +1136,10 @@ function openAppInWindow(bundle, mode, origin) {
   if (!launched) { delete pendingOpens[bundle]; toast("无法启动应用"); return; }
   var tries = 0;
   function poll() {
-    if (!active) { delete pendingOpens[bundle]; return; }
+    if (!active || pendingOpens[bundle] !== request) return;
     tries++;
     var scn = sceneOf(bundle);
-    if (scn) { delete pendingOpens[bundle]; createWin(bundle, scn, mode || "normal", origin); return; }
+    if (scn) { delete pendingOpens[bundle]; createWin(bundle, scn, request.mode, origin); return; }
     if (tries < 22) { after(0.3, poll); return; }
     delete pendingOpens[bundle];
     log("[魅族小窗] 打开失败（未找到场景）: " + bundle);
@@ -1136,50 +1147,68 @@ function openAppInWindow(bundle, mode, origin) {
   }
   after(0.35, poll);
 }
+function stopPresenter(presenter) {
+  if (!presenter) return;
+  safe("deactivate", function () { presenter.deactivate(); });
+  safe("invalidate", function () { presenter.invalidate(); });
+}
+function attachScene(win, scene) {
+  var next = { bundle: win.bundle, scene: scene, forward: false };
+  maintainScene(next);
+  var presenter = safe("createPresenter", function () {
+    return scene.uiPresentationManager().call("createPresenterWithIdentifier:",
+      "com.wubarlynn.meizu." + win.id + "." + (++win.presenterSeq));
+  }, null);
+  var pview = presenter && safe("presentationView", function () {
+    presenter.activate();
+    return presenter.presentationView();
+  }, null);
+  if (!pview) {
+    stopPresenter(presenter);
+    releaseScene(next);
+    return false;
+  }
+  safe("presentContext", function () {
+    if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
+    var ctx = presenter.presentationContext().mutableCopy();
+    if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
+    if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
+    pview.setCurrentPresentationContext_(ctx);
+  });
+  var sz = sceneSize(scene);
+  setFrameSafe(pview, [0, 0, sz[0], sz[1]]);
+  win.box.addSubview_(pview);
+  if (win.miniOverlay) win.box.bringSubviewToFront_(win.miniOverlay);
+  // 仅在旧场景确实失效且新视图已就绪时交接，不因模式或前台变化重建。
+  if (win.presenter) {
+    releaseKeyboard(win);
+    removeView(win.pview);
+    stopPresenter(win.presenter);
+  }
+  win.scene = scene;
+  win.forward = next.forward;
+  win.pview = pview;
+  win.presenter = presenter;
+  return true;
+}
 function createWin(bundle, scene, initialMode, origin) {
   try {
-    if (!holder) return;
+    if (!holder || !active) return;
     var sz = sceneSize(scene);
-    var box = uiView([0, 0, sz[0], sz[1]], black(1), 0);
+    var box = uiView([0, 0, sz[0], sz[1]], clearColor(), 0);
     if (!box) return;
-    safe("boxClip", function () { box.setClipsToBounds_(true); box.layer().setMasksToBounds_(true); });
+    box.setClipsToBounds_(true);
     var winId = nextWinId++;
-    var forward = safe("isFG", function () { return !scene.settings().isForeground(); }, true);
-    if (forward) setSceneForeground(scene, true);
-    var presenter = safe("createPresenter", function () {
-      return scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + winId);
-    }, null);
-    if (!presenter) {
-      if (forward) setSceneForeground(scene, false);
-      log("[魅族小窗] 无法创建 presenter: " + bundle);
-      removeView(box);
-      return;
-    }
-    safe("presenterActivate", function () { presenter.activate(); });
-    var pview = safe("presentationView", function () { return presenter.presentationView(); }, null);
-    if (!pview) {
-      safe("presenterFail", function () { presenter.deactivate(); presenter.invalidate(); });
-      if (forward) setSceneForeground(scene, false);
-      log("[魅族小窗] 无法取得 presentationView: " + bundle);
-      removeView(box);
-      return;
-    }
-    safe("presentContext", function () {
-      if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
-      var ctx = presenter.presentationContext().mutableCopy();
-      if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
-      if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
-      pview.setCurrentPresentationContext_(ctx);
-    });
-    box.addSubview_(pview);
     var win = {
-      id: winId, bundle: bundle, scene: scene, sceneSize: sz, aspect: sz[1] / sz[0],
-      box: box, pview: pview, presenter: presenter, forward: forward,
-      miniOverlay: null, mode: initialMode || "normal", frame: [0, 0, 0, 0], miniPos: null,
-      miniSide: "right", sizeKey: null, earView: null, earIcon: null, earArrow: null, earRect: null,
-      dockSide: null, appliedRadius: null, miniHidden: null, miniBar: null, chromeViews: null, _chromeShow: null,
-      chromeToken: 0, presenterSeq: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
+      id: winId, bundle: bundle, sceneSize: sz, aspect: sz[1] / sz[0], box: box,
+      miniOverlay: null, mode: initialMode === "mini" ? "mini" : "normal", frame: [0, 0, 0, 0], miniPos: null,
+      miniSide: "right", sizeKey: null, earView: null, dockSide: null, chromeViews: null,
+      motionUntil: 0, presenterSeq: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null
     };
+    if (!attachScene(win, scene)) {
+      log("[魅族小窗] 无法托管场景: " + bundle);
+      return;
+    }
     // 迷你窗触控层：盖住缩略画面，接管单击 / 拖动 / 长按
     var ov = uiView([0, 0, sz[0], sz[1]], null, 0);
     if (ov) {
@@ -1189,58 +1218,61 @@ function createWin(bundle, scene, initialMode, origin) {
         ov.setHidden_(true);
       });
       addGesture("UITapGestureRecognizer", "meizu.mini.tap." + winId, ov);
+      addGesture("UIPanGestureRecognizer", "meizu.mini.drag." + winId, ov);
       addGesture("UILongPressGestureRecognizer", "meizu.mini.long." + winId, ov, function (g) {
         safe("longCfg", function () { g.setMinimumPressDuration_(0.45); });
       });
       box.addSubview_(ov);
       win.miniOverlay = ov;
     }
-    holder.addSubview_(box);
+    var maxWins = clamp(Math.round(Number(P("maxWindows", 2))) || 2, 1, 3);
+    while (windows.length >= maxWins) closeWin(windows[0]);
+    var finalFrame = targetFrame(win, win.mode);
+    var startW = origin ? Math.min(46, 90 / win.aspect) : finalFrame[2] * 0.72;
+    var startFrame = centeredFrame(origin || centerOf(finalFrame), startW, startW * win.aspect);
     windows.push(win);
+    animateWin(win, finalFrame, startFrame);
+    if (!lastDisplay) observeDisplay();
     ensureKeyboardLock(win);
-    after(0.6, function () {
-      if (windows.indexOf(win) >= 0) ensureKeyboardLock(win);
-    });
-    var finalFrame = (win.mode === "mini") ? placeMiniAtSide(win) : computeNormalFrame(win);
-    var startFrame;
-    if (win.mode === "normal") {
-      if (origin && origin.length >= 2) {
-        var ss = 46;
-        startFrame = [origin[0] - ss / 2, origin[1] - ss / 2, ss, ss];
-      } else {
-        startFrame = [
-          finalFrame[0] + finalFrame[2] * 0.18,
-          finalFrame[1] + finalFrame[3] * 0.18,
-          finalFrame[2] * 0.64,
-          finalFrame[3] * 0.64
-        ];
-      }
-    } else {
-      startFrame = [finalFrame[0] + 20, finalFrame[1] + 20, finalFrame[2] * 0.5, finalFrame[3] * 0.5];
-    }
     updateOutside();
     orderOverlays();
-    animateWin(win, finalFrame, win.mode, null, startFrame);
     log("[魅族小窗] 打开 " + appDisplayName(bundle) + " (" + win.mode + ")");
   } catch (e) {
+    if (win && windows.indexOf(win) >= 0) closeWin(win);
+    else if (win) { removeView(win.box); stopPresenter(win.presenter); releaseScene(win); }
     noteErr("createWin", e);
   }
 }
-function closeWin(win) {
+function dismissWin(win) {
+  if (!win || win.closing || windows.indexOf(win) < 0) return;
+  win.closing = true;
+  var from = visibleFrame(win);
+  releaseKeyboard(win);
+  hideChrome(win);
+  updateOutside();
+  withTransaction(function () {
+    stopAnim(win);
+    var layer = win.box.layer();
+    applyFrame(win, from, win.mode);
+    win.box.setUserInteractionEnabled_(false);
+    win.box.setAlpha_(0);
+    animateScale(layer, win.scale, win.scale * 0.83, 0.18);
+    animateProperty(layer, "meizu.fade", "opacity", 1, 0, 0.16, false);
+  });
+  after(0.18, function () { closeWin(win); });
+}
+function closeWin(win, handoff) {
   if (!win || windows.indexOf(win) < 0) return;
-  stopAnim(win);
-  removeChrome(win);
-  if (win.earView) { removeView(win.earView); win.earView = null; }
-  if (win.box) removeView(win.box);
-  if (win.presenter) {
-    safe("presenterStop", function () { win.presenter.deactivate(); win.presenter.invalidate(); });
-  }
-  if (win.keyboardLock) {
-    safe("unlockKeyboard", function () { win.keyboardLock.invalidate(); });
-    win.keyboardLock = null;
-  }
-  if (win.forward && win.scene) setSceneForeground(win.scene, false);
+  // 先注销，避免清理时的后台更新被当成需要保护的托管场景。
   windows = windows.filter(function (x) { return x !== win; });
+  if (!windows.length && !Object.keys(pendingOpens).length) lastDisplay = null;
+  stopAnim(win);
+  releaseKeyboard(win);
+  removeChrome(win);
+  removeView(win.earView);
+  removeView(win.box);
+  stopPresenter(win.presenter);
+  if (!handoff) releaseScene(win);
   if (menuState && menuState.win === win) hideMenu();
   updateOutside();
   orderOverlays();
@@ -1482,9 +1514,8 @@ function showFan(side, touchY, axis) {
     }
   }
   holder.addSubview_(overlay);
-  bringFront(overlay);
-  orderOverlays();
   fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, axis: isSide ? "side" : "corner", maxAng: maxAng };
+  orderOverlays();
   for (var k = 0; k < cells.length; k++) {
     var v = cells[k].view;
     safe("fanPop", function (vv) { return function () { vv.setAlpha_(1); popIn(vv, 0.2); }; }(v));
@@ -1533,52 +1564,32 @@ function fanGesture(g) {
   }
   hideFan();
 }
-function updateFanSelection(px, py, g) {
-  if (!fanState) return;
+function updateFanSelection(px, py) {
   var st = fanState;
-  var dx, dy, ang;
-  if (st.axis === "corner") {
-    dx = st.side === "left" ? px - st.pivot[0] : st.pivot[0] - px;
-    dy = st.pivot[1] - py;
-  } else {
-    dx = st.side === "left" ? (px - st.pivot[0]) : (st.pivot[0] - px);
-    dy = py - st.pivot[1];
+  if (!st) return;
+  var corner = st.axis === "corner";
+  var dx = (px - st.pivot[0]) * (st.side === "left" ? 1 : -1);
+  var dy = (py - st.pivot[1]) * (corner ? -1 : 1);
+  var n = st.cells.length, idx = -1;
+  if (n && dx * dx + dy * dy > 26 * 26) {
+    var angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    var fraction = corner ? (88 - angle) / 78 : (angle + st.maxAng) / (2 * st.maxAng);
+    var unit = clamp(fraction, 0, 1) * (n - 1);
+    // 在相邻项的分界线留一点回差，防止手抖时反复切换和震动。
+    idx = st.selected >= 0 && Math.abs(unit - st.selected) < 0.61 ? st.selected : Math.round(unit);
   }
-  var dist = Math.sqrt(dx * dx + dy * dy);
-  var idx = -1;
-  if (dist > 26) {
-    ang = Math.atan2(dy, dx) * 180 / Math.PI;
-    var n = st.cells.length;
-    if (st.axis === "corner") {
-      if (ang > 88) ang = 88;
-      if (ang < 10) ang = 10;
-      if (n > 1) {
-        var t = (88 - ang) / 78;
-        idx = Math.round(t * (n - 1));
-        if (idx < 0) idx = 0;
-        if (idx > n - 1) idx = n - 1;
-      } else if (n === 1) idx = 0;
-    } else {
-      var maxAng = st.maxAng || 72;
-      if (ang > maxAng) ang = maxAng;
-      if (ang < -maxAng) ang = -maxAng;
-      if (n > 1) {
-        var t2 = (ang + maxAng) / (2 * maxAng);
-        idx = Math.round(t2 * (n - 1));
-        if (idx < 0) idx = 0;
-        if (idx > n - 1) idx = n - 1;
-      } else if (n === 1) idx = 0;
-    }
-  }
-  if (g) g.selected = idx;
   if (st.selected === idx) return;
   var prevIdx = st.selected;
   st.selected = idx;
   if (prevIdx >= 0 && st.cells[prevIdx] && st.cells[prevIdx].view) {
-    safe("fanUnsel", function () { st.cells[prevIdx].view.setTransform_([1, 0, 0, 1, 0, 0]); });
+    var prev = st.cells[prevIdx].view;
+    prev.setTransform_([1, 0, 0, 1, 0, 0]);
+    animateScale(prev.layer(), 1.16, 1, 0.2);
   }
   if (idx >= 0 && st.cells[idx] && st.cells[idx].view) {
-    safe("fanSel", function () { st.cells[idx].view.setTransform_([1.16, 0, 0, 1.16, 0, 0]); });
+    var current = st.cells[idx].view;
+    current.setTransform_([1.16, 0, 0, 1.16, 0, 0]);
+    animateScale(current.layer(), 1, 1.16, 0.2);
   }
   if (st.label) {
     var txt = "";
@@ -1587,228 +1598,181 @@ function updateFanSelection(px, py, g) {
   }
   if (idx >= 0) vibrate(0);
 }
-function sidebarGesture(kind, g) {
-  var state = g.state();
-  if (kind === "tap") {
-    if (state !== 3) return;
-    if (fanState) { hideFan(); return; }
-    showFan(sideBarSide(), sideBarTopY() + 48, "side");
-    return;
-  }
+function fanPan(side, axis, g) {
+  var state = g.state(), p;
   if (state === 1) {
-    sidebarGesture.st = { start: null, moved: false };
-    var p0 = g.locationInView_(holder);
-    sidebarGesture.st.start = p0 ? [Number(p0[0]), Number(p0[1])] : [0, 0];
+    // UIPanGestureRecognizer 开始时已经跨过识别阈值，直接展开，避免二次等待。
+    p = g.locationInView_(holder);
+    showFan(side, p ? p[1] : null, axis);
+    if (fanState) fanState.panSide = side;
+  }
+  if (!fanState || fanState.axis !== axis || fanState.panSide !== side) return;
+  if (state === 4 || state === 5) { hideFan(); return; }
+  if (state !== 3) {
+    var loc = p || g.locationInView_(holder);
+    if (loc) updateFanSelection(loc[0], loc[1]);
     return;
   }
-  var st = sidebarGesture.st;
-  if (!st) return;
-  if (state === 2) {
-    var p = g.locationInView_(holder);
-    if (!p) return;
-    var x = Number(p[0]), y2 = Number(p[1]);
-    var sx = x - st.start[0], sy = y2 - st.start[1];
-    if (!st.moved && Math.sqrt(sx * sx + sy * sy) > 8) {
-      st.moved = true;
-      log("[魅族小窗] 侧边条展开");
-      showFan(sideBarSide(), st.start[1], "side");
-    }
-    if (!st.moved) return;
-    if (fanState) updateFanSelection(x, y2, null);
-    return;
-  }
-  if (state === 3 || state === 4) {
-    sidebarGesture.st = null;
-    if (st.moved && fanState) {
-      var item = null, center = null, sel = fanState.selected;
-      if (state === 3 && sel >= 0 && fanState.cells[sel]) {
-        item = fanState.cells[sel].item;
-        center = fanState.cells[sel].center;
-      }
-      hideFan();
-      if (item) {
-        vibrate(1);
-        if (item.more) openMorePanel();
-        else openAppInWindow(item.bundle, "normal", center);
-      }
-    }
-  }
+  var cell = fanState.cells[fanState.selected];
+  hideFan();
+  if (!cell) return;
+  vibrate(1);
+  if (cell.item.more) openMorePanel();
+  else openAppInWindow(cell.item.bundle, "normal", cell.center);
 }
-function cornerGesture(side, g) {
-  var state = g.state();
-  if (state === 1) {
-    cornerGesture.current = { side: side, start: null, moved: false, mode: "none", selected: -1 };
-    var p0 = g.locationInView_(holder);
-    cornerGesture.current.start = p0 ? [Number(p0[0]), Number(p0[1])] : [0, 0];
-    log("[魅族小窗] 角标按下 " + side);
-    return;
-  }
-  var st = cornerGesture.current;
-  if (!st || st.side !== side) return;
-  if (state === 2) {
-    var p = g.locationInView_(holder);
-    if (!p) return;
-    var x = Number(p[0]), y = Number(p[1]);
-    var dx = x - st.start[0], dy = y - st.start[1];
-    if (!st.moved && Math.sqrt(dx * dx + dy * dy) > 10) st.moved = true;
-    if (!st.moved) return;
-    if (st.mode === "none") {
-      st.mode = "fan";
-      log("[魅族小窗] 展开扇形 " + side);
-      showFan(side, null, "corner");
-    }
-    if (st.mode === "fan") updateFanSelection(x, y, st);
-    return;
-  }
-  if (state === 3 || state === 4) {
-    cornerGesture.current = null;
-    if (st.mode === "fan" && fanState) {
-      var item = null, center = null;
-      if (state === 3 && st.selected >= 0 && fanState.cells[st.selected]) {
-        item = fanState.cells[st.selected].item;
-        center = fanState.cells[st.selected].center;
-      }
-      hideFan();
-      log("[魅族小窗] 扇形结束 " + side + " state=" + state + " sel=" + st.selected);
-      if (item) {
-        vibrate(1);
-        if (item.more) openMorePanel();
-        else openAppInWindow(item.bundle, "normal", center);
-      }
-    }
-  }
+function sidebarGesture(kind, g) {
+  if (kind === "pan") { fanPan(sideBarSide(), "side", g); return; }
+  if (g.state() !== 3) return;
+  if (fanState) hideFan();
+  else showFan(sideBarSide(), sideBarTopY() + 48, "side");
 }
 function outsideGesture(g) {
   if (g.state() !== 3) return;
   var pref = String(P("outsideTap", "单击关闭"));
   if (pref === "不关闭" || !windows.length) return;
-  var top = windows[windows.length - 1];
-  if (pref === "单击关闭") { closeWin(top); return; }
+  var top = null;
+  for (var i = windows.length - 1; i >= 0; i--) {
+    if (windows[i].mode === "normal" && !windows[i].closing) { top = windows[i]; break; }
+  }
+  if (!top) return;
+  if (pref === "单击关闭") { dismissWin(top); return; }
   var now = Date.now();
-  if (outsideLastTap && now - outsideLastTap < 380) { outsideLastTap = 0; closeWin(top); }
+  if (outsideLastTap && now - outsideLastTap < 380) { outsideLastTap = 0; dismissWin(top); }
   else outsideLastTap = now;
 }
+function panVector(g, velocity) {
+  return safe("panVector", function () {
+    var p = velocity ? g.velocityInView_(holder) : g.translationInView_(holder);
+    return p ? [Number(p[0]) || 0, Number(p[1]) || 0] : [0, 0];
+  }, [0, 0]);
+}
+function beginPan(win) {
+  var start = visibleFrame(win);
+  if (win.motionUntil > Date.now()) {
+    withTransaction(function () {
+      stopAnim(win);
+      applyFrame(win, start, win.mode);
+      updateChrome(win, win.mode);
+    });
+  }
+  return start;
+}
+function resisted(distance, limit) {
+  return distance / (1 + Math.abs(distance) / limit);
+}
 function handleGesture(win, kind, g) {
-  if (!win || windows.indexOf(win) < 0) return;
-  if (kind === "tap") {
-    if (g.state() === 3) showWinMenu(win);
-    return;
-  }
+  if (win.mode !== "normal" || win.closing) return;
   var state = g.state();
-  if (state === 1) {
-    win.handlePan = { dy: 0 };
-    if (win.handle) safe("handleResetT", function () { win.handle.setTransform_([1, 0, 0, 1, 0, 0]); });
+  if (kind === "tap") {
+    if (state === 3) showWinMenu(win);
     return;
   }
+  if (state === 1) win.handlePan = { start: beginPan(win) };
   var hp = win.handlePan;
   if (!hp) return;
-  var t = [0, 0];
-  safe("handleTrans", function () { var v = g.translationInView_(holder); if (v) t = [Number(v[0]), Number(v[1])]; });
-  var dy = t[1];
-  if (state === 2) {
-    var shift = clamp(dy * 0.45, -16, 20);
-    if (win.handle) safe("handleShift", function () { win.handle.setTransform_([1, 0, 0, 1, 0, shift]); });
+  var t = panVector(g), dy = t[1];
+  if (state === 1 || state === 2) {
+    var c = centerOf(hp.start);
+    var shift = resisted(dy, 148);
+    var k = 1 + shift / (dy < 0 ? 640 : 1350);
+    c[0] += resisted(t[0], 72) * 0.42;
+    c[1] += shift * 0.6;
+    applyFrame(win, centeredFrame(c, hp.start[2] * k, hp.start[3] * k), "normal");
+    if (win.handle) win.handle.setCenter_(controlCenter(win.frame, 0));
     return;
   }
-  if (state === 3 || state === 4) {
-    win.handlePan = null;
-    if (win.handle) safe("handleResetT2", function () { win.handle.setTransform_([1, 0, 0, 1, 0, 0]); });
-    if (state === 3 && dy <= -18) { vibrate(1); log("[魅族小窗] 横条上滑变迷你"); setMode(win, "mini", true); }
-    else if (state === 3 && dy >= 24) { vibrate(1); log("[魅族小窗] 横条下滑全屏"); openAppFull(win); }
+  win.handlePan = null;
+  if (state === 3 && Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(t[0]) * 0.8) {
+    var vy = panVector(g, true)[1];
+    var projected = dy + clamp(vy * 0.055, -28, 28);
+    if (dy < 0 && projected <= -18) {
+      if (Math.abs(t[0]) > 24) {
+        win.miniSide = t[0] < 0 ? "left" : "right";
+        win.miniPos = null;
+      }
+      vibrate(1);
+      setMode(win, "mini", true);
+      return;
+    }
+    if (dy > 0 && projected >= 24) { openAppFull(win); return; }
   }
+  animateWin(win, computeNormalFrame(win), null, 0.32);
 }
 function miniGesture(win, kind, g) {
-  if (!win || windows.indexOf(win) < 0) return;
+  if (win.mode !== "mini" || win.closing) return;
   var state = g.state();
   if (kind === "tap" || kind === "bartap") {
-    if (state !== 3) return;
-    if (win.justLongPressedAt && Date.now() - win.justLongPressedAt < 700) return;
+    if (state !== 3 || win.miniDrag || (win.justLongPressedAt && Date.now() - win.justLongPressedAt < 450)) return;
     bringWindowToFront(win);
     vibrate(0);
-    log("[魅族小窗] 迷你单击还原");
     setMode(win, "normal", true);
     return;
   }
   if (kind === "long") {
-    if (state === 1) {
-      if (win.mode !== "mini") return;
-      win.longPressed = true;
+    if (state === 1 && !win.miniDrag) {
       win.justLongPressedAt = Date.now();
       vibrate(2);
       showWinMenu(win);
-    } else if (state === 3 || state === 4) {
-      win.longPressed = false;
     }
     return;
   }
-  if (kind === "drag") {
-    if (state === 1) {
-      win.miniDrag = { start: win.frame.slice(), out: null };
-      bringWindowToFront(win);
-      return;
-    }
-    var md = win.miniDrag;
-    if (!md) return;
-    var t = [0, 0];
-    safe("miniTrans", function () { var v = g.translationInView_(holder); if (v) t = [Number(v[0]), Number(v[1])]; });
-    if (state === 2) {
-      var sc = screenRect();
-      var f = [md.start[0] + t[0], md.start[1] + t[1], md.start[2], md.start[3]];
-      applyFrame(win, f, "mini", false);
-      syncMiniChrome(win);
-      md.out = null;
-      if (f[0] <= 4) md.out = "left";
-      else if (f[0] + f[2] >= sc[2] - 4) md.out = "right";
-      return;
-    }
-    if (state === 3 || state === 4) {
-      win.miniDrag = null;
-      if (state === 4) {
-        win.miniPos = [md.start[0], md.start[1]];
-        animateWin(win, md.start, "mini", null, win.frame);
-        return;
-      }
-      if (md.out === "left" || md.out === "right") {
-        win.dockSide = md.out;
-        win.miniPos = [win.frame[0], win.frame[1]];
-        setMode(win, "docked", false);
-        vibrate(1);
-        return;
-      }
-      var sc2 = screenRect();
-      var mw = win.frame[2], mh = win.frame[3];
-      var nx = clamp(win.frame[0], 8, sc2[2] - mw - 8);
-      var ny = clamp(win.frame[1], 34, sc2[3] - mh - 36);
-      win.miniPos = [nx, ny];
-      win.miniSide = (nx + mw / 2 < sc2[2] / 2) ? "left" : "right";
-      animateWin(win, [nx, ny, mw, mh], "mini", null, win.frame);
-    }
+  if (kind !== "drag") return;
+  if (state === 1) {
+    win.miniDrag = { start: beginPan(win) };
+    bringWindowToFront(win);
   }
+  var drag = win.miniDrag;
+  if (!drag) return;
+  if (state === 4 || state === 5) {
+    win.miniDrag = null;
+    animateWin(win, computeMiniFrame(win), null, 0.32);
+    return;
+  }
+  var t = panVector(g), f = drag.start, sc = screenRect();
+  var x = f[0] + t[0], y = f[1] + t[1];
+  var edge = sc[2] - f[2];
+  var bx = clamp(x, 0, edge), by = clamp(y, 28, sc[3] - f[3] - 36);
+  applyFrame(win, [bx + resisted(x - bx, f[2] * 0.65), by + resisted(y - by, 60), f[2], f[3]], "mini");
+  syncMiniChrome(win);
+  if (state !== 3) return;
+  win.miniDrag = null;
+  var v = panVector(g, true);
+  var vx = clamp(v[0] * 0.085, -96, 96), vy = clamp(v[1] * 0.085, -116, 116);
+  var left = t[0] < -6 && (x <= 4 || (v[0] < -620 && x + vx <= 0));
+  var right = t[0] > 6 && (x >= edge - 4 || (v[0] > 620 && x + vx >= edge));
+  if (left || right) {
+    win.dockSide = left ? "left" : "right";
+    setMode(win, "docked", true);
+    vibrate(1);
+    return;
+  }
+  var size = miniSizeFor(win);
+  win.miniPos = [x + vx + (f[2] - size[0]) / 2, y + vy + (f[3] - size[1]) / 2];
+  var target = computeMiniFrame(win);
+  win.miniSide = centerOf(target)[0] < sc[2] / 2 ? "left" : "right";
+  animateWin(win, target, null, 0.32);
 }
 function earGesture(win, kind, g) {
-  if (!win || windows.indexOf(win) < 0) return;
+  if (win.mode !== "docked" || win.closing) return;
   var state = g.state();
   if (kind === "tap") {
-    if (state !== 3) return;
-    var from = win.earRect ? win.earRect.slice() : null;
-    win.miniSide = win.dockSide || "right";
-    setMode(win, "mini", true, null, from);
+    if (state === 3) setMode(win, "mini", true);
     return;
   }
-  if (kind === "pan") {
-    if (state === 1) { win.earSwipe = false; return; }
-    if (state === 2) {
-      if (win.earSwipe) return;
-      var t = null;
-      safe("earTrans", function () { var v = g.translationInView_(holder); if (v) t = [Number(v[0]), Number(v[1])]; });
-      if (!t) return;
-      var side = win.dockSide || "right";
-      var inward = side === "left" ? t[0] : -t[0];
-      if (inward > 24) { win.earSwipe = true; win.miniSide = side; var from2 = win.earRect ? win.earRect.slice() : null; setMode(win, "mini", true, null, from2); }
-      return;
-    }
-    if (state === 3 || state === 4) win.earSwipe = false;
+  if (state === 1) win.earPan = beginPan(win);
+  if (!win.earPan) return;
+  var dir = win.dockSide === "left" ? 1 : -1;
+  var inward = panVector(g)[0] * dir;
+  if (state === 1 || state === 2) {
+    var f = win.earPan.slice();
+    f[0] += dir * clamp(inward, 0, f[2] + 18);
+    applyFrame(win, f, "docked");
+    return;
   }
+  win.earPan = null;
+  if (state === 3 && (inward > 24 || (inward > 8 && panVector(g, true)[0] * dir > 340))) {
+    setMode(win, "mini", true);
+  } else animateWin(win, dockFrame(win), null, 0.28);
 }
 function moreGesture(g) {
   if (g.state() !== 3 || !moreState) return;
@@ -1847,14 +1811,13 @@ function menuGesture(g) {
     if (b.action === "size") {
       win.sizeKey = b.value;
       if (win.mode === "mini") {
-        win.miniPos = [win.frame[0], win.frame[1]];
-        setMode(win, "mini", true);
+        resizeMini(win);
       } else {
         toast("迷你窗尺寸：" + b.value);
       }
     } else if (b.action === "mini") setMode(win, "mini", true);
     else if (b.action === "full") openAppFull(win);
-    else if (b.action === "close") closeWin(win);
+    else if (b.action === "close") dismissWin(win);
     return;
   }
   if (!pointIn(s.cardRect, x, y)) hideMenu();
@@ -1863,7 +1826,7 @@ function parseGesture(name, g) {
   var parts = name.split(".");
   if (parts[0] !== "meizu") return;
   var kind = parts[1];
-  if (kind === "corner") { cornerGesture(parts[2], g); return; }
+  if (kind === "corner") { fanPan(parts[2], "corner", g); return; }
   if (kind === "sidebar") { sidebarGesture(parts[2], g); return; }
   if (kind === "fan") { fanGesture(g); return; }
   if (kind === "outside") { outsideGesture(g); return; }
@@ -1875,12 +1838,12 @@ function parseGesture(name, g) {
   else return;
   var win = null;
   for (var i = 0; i < windows.length; i++) if (windows[i].id === id) { win = windows[i]; break; }
-  if (!win) return;
+  if (!win || win.closing) return;
   if (sub === "handle") { handleGesture(win, action, g); return; }
   if (sub === "mini") { miniGesture(win, action, g); return; }
   if (sub === "ear") { earGesture(win, action, g); return; }
   if (g.state() !== 3) return;
-  if (sub === "minclose") { closeWin(win); return; }
+  if (sub === "minclose" && win.mode === "mini") { dismissWin(win); return; }
 }
 function onGestureReal(name, g) { parseGesture(name, g); }
 
@@ -1946,10 +1909,9 @@ function showWinMenu(win) {
     buttons.push({ rect: [x + bx2, y + by2, bw, bh2], action: modes[j][1] });
   }
   holder.addSubview_(overlay);
-  bringFront(overlay);
+  menuState = { win: win, overlay: overlay, card: card, cardRect: [x, y, mw, mh], buttons: buttons };
   orderOverlays();
   popIn(card, 0.9);
-  menuState = { win: win, overlay: overlay, card: card, cardRect: [x, y, mw, mh], buttons: buttons };
 }
 
 // ---------------- 调试命令（pref dbg） ----------------
@@ -1999,6 +1961,8 @@ function applyActive() {
 }
 function disableAll() {
   active = false;
+  lastDisplay = null;
+  pendingOpens = {};
   hideFan();
   hideMorePanel();
   hideMenu();
@@ -2007,21 +1971,39 @@ function disableAll() {
   refreshCornerVisibility();
   log("[魅族小窗] 已停用");
 }
-var tickCount = 0;
-function tick() {
-  if (!active) return;
-  if (!holder) {
-    if (ensureHost()) {
-      updateOutside();
-      orderOverlays();
+function checkScene(win) {
+  if (win.closing) return;
+  var valid = safe("validScene", function () { return win.scene.isValid(); }, true);
+  var size;
+  if (valid) {
+    var settings = maintainScene(win);
+    // 部分 App 的 frame 在宿主旋转完成后一拍才更新。
+    if (settings && !win.handlePan && !win.miniDrag && !win.earPan) {
+      var f = settings.frame();
+      if (f && f[2] > 0 && f[3] > 0 && (f[2] !== win.sceneSize[0] || f[3] !== win.sceneSize[1])) size = [f[2], f[3]];
     }
+  } else {
+    var replacement = sceneOf(win.bundle);
+    if (!replacement || !attachScene(win, replacement)) return;
+    size = sceneSize(replacement);
   }
+  if (size) {
+    withTransaction(function () {
+      stopAnim(win);
+      win.handlePan = win.miniDrag = win.earPan = null;
+      resizeCanvas(win, size);
+      applyFrame(win, win.mode === "docked" ? dockFrame(win) : targetFrame(win, win.mode), win.mode);
+      updateChrome(win, win.mode);
+    });
+  }
+  ensureKeyboardLock(win);
+}
+function tick() {
+  if (!active || !ensureHost()) return;
   applyOrientation(false);
   refreshCornerVisibility();
-  tickCount++;
-  for (var wi = 0; wi < windows.length; wi++) {
-    if (tickCount % 2 === 0 && windows[wi].scene) setSceneForeground(windows[wi].scene, true);
-    ensureKeyboardLock(windows[wi]);
+  if (windows.length && !isLockScreen()) {
+    for (var wi = 0; wi < windows.length; wi++) safe("checkScene", function () { checkScene(windows[wi]); });
   }
   checkDbg();
 }
@@ -2031,16 +2013,27 @@ onSwitch(function (on) {
   applyActive();
 });
 onPrefs(function () {
+  sideBarKey = "";
   if (!switchOn || !P("enabled", true)) { if (active) disableAll(); return; }
   if (!active) active = true;
   if (ensureHost()) {
     refreshCornerVisibility();
     updateOutside();
     orderOverlays();
-    for (var i = 0; i < windows.length; i++) updateChrome(windows[i], windows[i].mode);
+    for (var i = 0; i < windows.length; i++) {
+      resizeMini(windows[i]);
+      updateChrome(windows[i], windows[i].mode);
+    }
   }
   checkDbg();
 });
 lastDbg = String(P("dbg", ""));
 after(1.0, function () { applyActive(); });
 tickTimer = every(0.5, tick);
+// 兼容没有 frontDisplayDidChange: 的系统，并覆盖只进入多任务界面的情况。
+every(0.18, function () {
+  if (!active) return;
+  if (Object.keys(pendingOpens).length || windows.some(function (win) { return win.mode === "normal" && !win.closing; })) {
+    observeDisplay();
+  } else lastDisplay = null;
+});

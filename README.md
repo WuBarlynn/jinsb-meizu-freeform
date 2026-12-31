@@ -22,18 +22,20 @@ https://wubarlynn.github.io/jinsb-meizu-freeform/
 - **不再需要 MilkyWay**；建议把 jinsb 的 MilkyWay 开关关掉，少一层 hook 干扰。
 - 小窗画面由 SpringBoard 的 presenter 实时呈现；不依赖 PullOverX。
 
-## 手势 & 控件（2.1）
+## 手势与控件（2.6）
 
 | 操作 | 行为 |
 |---|---|
 | 桌面：左下 / 右下角向内滑 | 弹出扇形快捷菜单（圆形 App 图标），滑选后松手以普通小窗打开 |
 | App 内：右侧靠下的细竖向小横条 | 点按展开扇形；按住向内拖滑选松手直接打开；再点空白处收起 |
 | 扇形「更多」 | 打开用户安装 App 列表（带图标、可翻页） |
-| 普通小窗**正下方**横条 | 上滑 → 贴边迷你窗（弹簧动画）；下滑 → 关闭小窗并直接打开真实 App；点按 → 打开控制菜单（尺寸 小/中/大、迷你、全屏、关闭） |
-| 迷你窗顶部小横条 | 按住拖动任意移动位置；拖出左右边缘 → 贴边耳朵；点按 → 恢复正常小窗 |
+| 普通小窗手柄（竖屏下方、横屏右侧） | 上滑收为迷你窗，下滑全屏打开 App，轻点打开控制菜单。拖动中可反向或取消 |
+| 回桌面、进入多任务或切换前台 App | 检测到切换后，普通窗自动收为迷你窗，释放键盘焦点。已有迷你窗和贴边窗保留当前状态 |
+| 迷你窗顶部小横条或窗体 | 拖动可自由移动，松手后按速度滑行一小段，向左右边缘拖出或快甩可贴边 |
 | 迷你窗本体单击 / 长按 | 单击 → 弹簧动画恢复正常小窗；长按 → 控制菜单（尺寸、迷你、全屏、关闭） |
 | 迷你窗右上角 × | 关闭小窗 |
-| 迷你窗拖到屏幕左右边缘 | 贴边隐藏成耳朵，点耳朵回到迷你窗 |
+| 贴边耳朵 | 轻点或向内拖出，恢复到贴边前的高度 |
+| 控制菜单「小 / 中 / 大」 | 单独设置当前窗口的迷你尺寸。迷你窗立即缩放，普通窗在下次收起时生效 |
 | 菜单 / 横条「全屏」 | 关闭小窗，直接启动该 App 进入真实全屏（不是放大托管画面） |
 | 点击小窗外 | 单击关闭（默认）/ 双击关闭 / 不关闭 |
 
@@ -58,8 +60,9 @@ https://wubarlynn.github.io/jinsb-meizu-freeform/
 
 ## 已知限制
 
-- 键盘：宿主内的键盘/输入法还没有像 PullOver Pro 那样单独缩放定位；在小窗里输入时键盘可能占满屏幕或表现不完整（后续适配）。
-- 最多同时托管 2 个小窗（第 3 个会顶掉最早的）。
+- 普通窗使用系统键盘，迷你与贴边状态释放焦点。输入法和多任务检测依赖系统私有接口，具体表现可能随系统版本变化。
+- 常规缩放和切后台复用原画面。系统终止 App 或回收场景时，无法保证保留页面状态。
+- 默认同时托管 2 个小窗，可选 1–3 个。超出上限时关闭最早使用的窗口。
 - 「更多」面板一次 16 个 App，超过可翻页。
 - 仅按 iPhone 调参；已适配横竖屏切换，iPad 未适配。
 - 未做：轻量打开系统分享入口（A3）、双指捏合缩放、底部上滑到顶（B4）、静音菜单、全屏 App 底部上滑变迷你。
@@ -80,10 +83,17 @@ build.sh                            # 生成 repo.json / packages / icons 到仓
 repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 ```
 
-修改 `source/` 后执行 `./build.sh`。
+## 维护与验证
+
+运行时入口是 `source/tweaks/MeizuFreeform/tweak.js`。每个窗口保留原尺寸的 `presentationView`，只调整外层容器的中心和比例。手势驱动窗口位置，松手后交给 Core Animation。场景管理单独处理前后台变化、键盘焦点和失效场景的替换。
+
+修改 `source/` 后运行 `node --test tests/freeform.test.js`。测试模拟 jinsb 桥接和场景变化。发布前更新 `package.json` 中的版本号，用 `./build.sh` 或 `python tools/make_source.py source -o .` 生成源索引与安装包。
+
+真机回归时，建议在小窗里打开可滚动页面并记住当前位置，连续切换三档尺寸，再切换 App、进入多任务、回桌面并恢复小窗。检查画面是否闪黑、滚动位置是否保留，以及键盘是否随普通窗恢复。横屏再测一次拖动、贴边和手势中断。
 
 ## 更新记录
 
+- **2.6.0**：打开、收起、还原、改尺寸和贴边使用可中断的弹簧动画。手柄和迷你窗支持跟手拖动与速度判断，扇形滑选减少边界抖动。修复单窗尺寸选择无效，减少改尺寸时的画面重排。切后台自动收为迷你窗，仅在托管场景需要时修正前台状态。
 - **2.5.0**：渲染回到 `UIScenePresentationManager` presentationView（实时内容 + appearanceStyle 2）；打开小窗时用 `SBKeyboardFocusController deferFromSBWindowScene:toTarget:lockReason:`（`SBKeyboardFocusTarget targetForFBScene:` + `SBKeyboardFocusLockReason.transientOverlayOwningKeyboard`）把键盘焦点锁到小窗 App，关闭时释放；系统键盘作为独立键盘窗口正常显示，不再手工搬键盘图层。
 - **2.4.7**：输入法场景 hook 增强：尝试把参数当作 presenter / FBScene / view / window 四种情况接管并提级到 3500，日志输出参数详情。
 - **2.4.6**：新增 hook `SBInputUISceneController scenePresenter:didPresentScene:`，输入法场景呈现时把对应 presenter/window 提到 windowLevel 3500 并取消隐藏。
