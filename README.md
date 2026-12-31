@@ -84,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.3.1**：扇形默认应用去掉网易云，顺序调整为微信/QQ/抖音/得力e+（`com.delicloud.app.smartoffice`）/滴滴/小红书。
 - **2.3.0**：设置项补齐：`cornerInApps` 开关、`appSideBar` 开关、`sideBarSide` 左右位置、`sideBarY` 高度滑块、`maxWindows` 小窗数滑块；设置改动即时生效，侧边条自动左右镜像。
 - **2.2.2**：侧边竖条胶囊加粗到 9×72pt，白线加粗到 3×46pt（触控区 26×96）。
 - **2.2.1**：App 内右侧竖条改细（视觉胶囊 6×72 + 白线 2×34），下移至约 78% 高度，触控区 24×96。
