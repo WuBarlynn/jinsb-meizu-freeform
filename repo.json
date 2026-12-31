@@ -10,7 +10,7 @@
    "description": "Flyme 3.0 风格自由小窗：左下 / 右下边角扇形呼出、普通窗 ⇄ 迷你窗 ⇄ 全屏、贴边挂起保声、窗外点击关闭（基于 jinsb 内置 MilkyWay 原生托管）。",
    "section": "界面",
    "file": "packages/com.wubarlynn.meizu-freeform-1.0.0.json",
-   "sha256": "32dbefb906d4e6a8cfaf8605431fdf501c028b3e0d84f4191964b2abca185457",
+   "sha256": "106ad3c61e0691333f91998a7dddfe30eaefb6853ff51d5c9b4aeb5d8e6a2287",
    "icon": "icons/com.wubarlynn.meizu-freeform.png"
   }
  ],

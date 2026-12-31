@@ -667,6 +667,10 @@ function closeWin(win) {
   stopAnim(win);
   safe("closeNative", function () { win.wv.closeButtonAction_(null); });
   safe("closeRemove", function () { win.wv.removeFromSuperview(); });
+  safe("closeKeepAlive", function () { C("MWSceneHelper").stopKeepAliveForBundleID_(win.bundle); });
+  safe("closeBg1", function () { C("MWBackgrounderManager").sharedInstance().setForegroundSceneID_enabled_(win.bundle, false); });
+  safe("closeBg2", function () { C("MWBackgrounderManager").sharedInstance().setForeground_enabled_(win.bundle, false); });
+  safe("closeWinId", function () { C("MWPassthroughWindow").removeWindowedId_(win.bundle); });
   if (win.earView) removeView(win.earView);
   windows = windows.filter(function (x) { return x !== win; });
   if (gesture && gesture.win === win) gesture = null;
