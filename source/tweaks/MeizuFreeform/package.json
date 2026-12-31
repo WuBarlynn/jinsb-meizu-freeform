@@ -1,7 +1,7 @@
 {
   "id": "com.wubarlynn.meizu-freeform",
   "name": "魅族小窗全手势",
-  "version": "2.4.5",
+  "version": "2.4.6",
   "author": "WuBarlynn",
   "section": "界面",
   "description": "Flyme 3.0 风格自由小窗（自研轻量引擎 2.1）：横竖屏自适应、边角扇形呼出、普通窗 / 迷你窗、横条上滑变迷你、迷你拖动/单击还原、全屏直接打开真实 App；无需 MilkyWay。",
@@ -100,7 +100,7 @@
     },
     {
       "kind": "note",
-      "title": "2.4.5 自研小窗引擎：键盘层同时设置 bounds/center/frame 全屏并每 tick 维持（避免覆盖 frame 的类失效），日志输出设置后 frame。"
+      "title": "2.4.6 自研小窗引擎：仿 PullOver Pro hook SBInputUISceneController 的 scenePresenter:didPresentScene:，输入法场景出现时把键盘窗口提到 level 3500 并显示，修复小窗输入法。"
     }
   ]
 }

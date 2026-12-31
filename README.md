@@ -84,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.4.6**：新增 hook `SBInputUISceneController scenePresenter:didPresentScene:`，输入法场景呈现时把对应 presenter/window 提到 windowLevel 3500 并取消隐藏。
 - **2.4.5**：键盘层改用 `bounds` + `center` + `frame` 三管齐下设置全屏并每 tick 维持。
 - **2.4.4**：键盘层加入 MeizuKb 后强制 `setFrame` 全屏 + `layoutIfNeeded`，每次 tick 重新应用 frame/显示并打印设置后的 frame，便于排查。
 - **2.4.3**：键盘层改放到独立的 `MeizuKb` 全屏透传窗口（windowLevel 3002，随当前方向旋转），不再直接挂在主宿主窗口下。

@@ -1962,6 +1962,36 @@ function parseGesture(name, g) {
 }
 function onGestureReal(name, g) { parseGesture(name, g); }
 
+hook("SBInputUISceneController", "scenePresenter:didPresentScene:", function (self, orig, a, b) {
+  try { orig(a, b); } catch (e) {}
+  try {
+    var info = [];
+    var pv = null;
+    function inspect(o, tag) {
+      if (!o) return;
+      info.push(tag + "=" + String(o).slice(0, 80));
+      if (o.respondsToSelector_ && o.respondsToSelector_("presentationView")) {
+        try {
+          var v = o.presentationView();
+          if (v) { pv = v; info.push(tag + ".pv=" + String(v).slice(0, 60)); }
+        } catch (e2) {}
+      }
+    }
+    inspect(a, "a");
+    inspect(b, "b");
+    if (pv) {
+      safe("inputPvShow", function () { pv.setHidden_(false); });
+      var w = null;
+      safe("inputPvWin", function () { w = pv.window(); });
+      if (w) {
+        safe("inputWinLevel", function () { w.setWindowLevel_(3500); });
+        info.push("win=" + String(w).slice(0, 60));
+      }
+    }
+    log("[魅族小窗] 输入法场景 " + info.join(" | "));
+  } catch (e) { log("[魅族小窗] 输入法 hook err: " + e); }
+});
+
 hook(GESTURE_TARGET, GESTURE_ACTION, function (self, orig, recognizer) {
   var name = "";
   try { name = String(recognizer.name()); } catch (e) {}
