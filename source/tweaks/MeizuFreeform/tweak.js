@@ -1,5 +1,5 @@
 // 魅族小窗全手势 (Meizu Freeform) for jinsb
-// 2.1 自研轻量小窗引擎：
+// 2.5 自研轻量小窗引擎（presentationView + 键盘焦点锁）：
 //   - 用 SpringBoard 的 UIScenePresentationManager 托管 App 实时画面，不依赖 MilkyWay / PullOverX；
 //   - 宿主窗口按 activeInterfaceOrientation 旋转，横屏 / 竖屏共用一套屏幕坐标；
 //   - 画面等比缩放，迷你窗 / 普通窗切换用原生 CASpringAnimation；
@@ -13,7 +13,6 @@ var holder = null;
 var outsideView = null;
 var sideBar = null;
 var sideBarKey = "";
-var keyboardWindow = null;
 
 var windows = [];
 var cornerHits = [];
@@ -211,14 +210,6 @@ function applyOrientation(force) {
       holder.setTransform_(orientationMatrix(o));
     });
     if (outsideView) setFrameSafe(outsideView, [0, 0, sr[2], sr[3]]);
-    if (keyboardWindow) {
-      safe("orientKbWin", function () {
-        keyboardWindow.setTransform_([1, 0, 0, 1, 0, 0]);
-        keyboardWindow.setBounds_([0, 0, sr[2], sr[3]]);
-        keyboardWindow.setCenter_([hb[0] + hb[2] / 2, hb[1] + hb[3] / 2]);
-        keyboardWindow.setTransform_(orientationMatrix(o));
-      });
-    }
     layoutCornerHits();
   }
   hideFan();
@@ -468,7 +459,7 @@ function ensureHost() {
   refreshCornerVisibility();
   if (!errLogged.hostReady) {
     errLogged.hostReady = true;
-    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.1）");
+    log("[魅族小窗] 宿主就绪（自研 presenter 引擎 2.5）");
   }
   return true;
 }
@@ -576,157 +567,39 @@ function orderOverlays() {
   }
   for (var j = 0; j < cornerHits.length; j++) bringFront(cornerHits[j].view);
   if (sideBar) bringFront(sideBar);
-  for (var kk = 0; kk < windows.length; kk++) {
-    var kv = windows[kk].keyboardViews;
-    if (kv) for (var ki = 0; ki < kv.length; ki++) bringFront(kv[ki]);
-  }
   if (fanState && fanState.overlay) bringFront(fanState.overlay);
   if (moreState && moreState.overlay) bringFront(moreState.overlay);
   if (menuState && menuState.overlay) bringFront(menuState.overlay);
 }
 
 // ---------------- 窗口几何 / 动画 ----------------
-function createLayerHost(scene, sz) {
-  var Cls = C("_UISceneLayerHostContainerView");
-  if (!Cls) return null;
-  var c = safe("layerHostInit", function () {
-    return Cls.alloc().initWithScene_debugDescription_(scene, "MeizuFreeform");
+function rebuildPresentation(win) {
+  if (!win || !win.box || !win.scene) return false;
+  var oldP = win.presenter, oldV = win.pview;
+  safe("rebuildStop", function () { if (oldP) { oldP.deactivate(); oldP.invalidate(); } });
+  if (oldV) removeView(oldV);
+  setSceneForeground(win.scene, true);
+  var presenter = safe("rebuildPresenter", function () {
+    return win.scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + win.id + "." + (++win.presenterSeq));
   }, null);
-  if (!c) {
-    c = safe("layerHostInit2", function () {
-      return Cls.alloc().initWithScene_(scene);
-    }, null);
-  }
-  if (!c) return null;
-  safe("layerHostFrame", function () { c.setFrame_([0, 0, sz[0], sz[1]]); });
-  return c;
-}
-function ensureKeyboardWindow() {
-  if (keyboardWindow) return keyboardWindow;
-  var TW = C("SBFTouchPassThroughWindow");
-  var scene = hostScene();
-  if (!TW || !scene) return null;
-  var sc = screenRect(), hb = hostBounds();
-  var w = safe("makeKbWin", function () {
-    return TW.alloc().initWithWindowScene_role_debugName_(scene, null, "MeizuKb");
-  }, null);
-  if (!w) return null;
-  safe("kbWinSetup", function () {
-    w.setWindowLevel_(3002);
-    w.setBackgroundColor_(clearColor());
-    w.setTransform_([1, 0, 0, 1, 0, 0]);
-    w.setBounds_([0, 0, sc[2], sc[3]]);
-    w.setCenter_([hb[0] + hb[2] / 2, hb[1] + hb[3] / 2]);
-    w.setTransform_(orientationMatrix(currentOrient));
-    w.setHidden_(true);
-    whenGone(w, "setHidden:", 1);
+  if (!presenter) return false;
+  safe("rebuildActivate", function () { presenter.activate(); });
+  var pview = safe("rebuildPView", function () { return presenter.presentationView(); }, null);
+  if (!pview) { safe("rebuildFail", function () { presenter.deactivate(); presenter.invalidate(); }); return false; }
+  safe("rebuildCtx", function () {
+    if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
+    var ctx = presenter.presentationContext().mutableCopy();
+    if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
+    if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
+    pview.setCurrentPresentationContext_(ctx);
   });
-  keyboardWindow = w;
-  return keyboardWindow;
-}
-function hideKeyboardWindowIfEmpty() {
-  if (!keyboardWindow) return;
-  var has = false;
-  safe("kbWinCount", function () {
-    var ss = toArray(keyboardWindow.subviews());
-    has = ss.length > 0;
-  });
-  if (!has) safe("kbWinHide", function () { keyboardWindow.setHidden_(true); });
-}
-function rebuildWinLayers(win) {
-  if (!win || !win.contentHost || !win.scene) return;
-  var layers = [];
-  safe("getLayers", function () {
-    var lm = win.scene.layerManager();
-    if (lm) layers = toArray(lm.layers());
-  });
-  var sigParts = [String(layers.length)];
-  for (var si = 0; si < layers.length; si++) {
-    var id = "";
-    safe("layerId", function (layer) {
-      return function () {
-        if (layer.respondsToSelector_("contextID")) id = String(layer.contextID());
-        else if (layer.respondsToSelector_("identifier")) id = String(layer.identifier());
-      };
-    }(layers[si]));
-    sigParts.push(id);
-  }
-  var sig = sigParts.join(",");
-  if (win.layerSig === sig) return;
-  win.layerSig = sig;
-  if (win.keyboardViews) {
-    for (var k = 0; k < win.keyboardViews.length; k++) removeView(win.keyboardViews[k]);
-    hideKeyboardWindowIfEmpty();
-  }
-  win.keyboardViews = [];
-  var oldSubs = toArray(win.contentHost.subviews());
-  for (var j = 0; j < oldSubs.length; j++) removeView(oldSubs[j]);
-  var sw = win.sceneSize[0], sh = win.sceneSize[1];
-  var classLog = [];
-  for (var i = 0; i < layers.length; i++) {
-    var hv = safe("createLayerHostView", function (layer) {
-      return function () { return win.contentHost._createHostViewForLayer_(layer); };
-    }(layers[i]), null);
-    if (!hv) continue;
-    var desc = String(hv);
-    classLog.push(desc.slice(0, 48));
-    var isKb = false;
-    safe("kbCheck", function () {
-      function hasKb(v, depth) {
-        if (!v || depth > 3) return false;
-        var dd = String(v).toLowerCase();
-        if (dd.indexOf("keyboard") >= 0 || dd.indexOf("externalscenelayerhost") >= 0) return true;
-        var ss = toArray(v.subviews());
-        for (var q = 0; q < ss.length && q < 8; q++) {
-          if (hasKb(ss[q], depth + 1)) return true;
-        }
-        return false;
-      }
-      isKb = hasKb(hv, 0);
-    });
-    if (isKb) {
-      safe("kbHostAdd", function (hh) {
-        return function () {
-          hh.setHidden_(false);
-          hh.setUserInteractionEnabled_(true);
-          var fr = null;
-          safe("kbFrameRead", function () { fr = hh.frame(); });
-          if (!fr || Number(fr[2]) <= 0 || Number(fr[3]) <= 0) {
-            var sc = screenRect();
-            hh.setFrame_([0, 0, sc[2], sc[3]]);
-          }
-        };
-      }(hv));
-      var kw = ensureKeyboardWindow();
-      var afterFr = null;
-      if (kw) {
-        safe("kbWinAdd", function () {
-          var sc2 = screenRect();
-          kw.setHidden_(false);
-          kw.addSubview_(hv);
-          hv.setHidden_(false);
-          hv.setUserInteractionEnabled_(true);
-          hv.setTransform_([1, 0, 0, 1, 0, 0]);
-          hv.setBounds_([0, 0, sc2[2], sc2[3]]);
-          hv.setCenter_([sc2[2] / 2, sc2[3] / 2]);
-          hv.setFrame_([0, 0, sc2[2], sc2[3]]);
-          safe("kbLayout", function () { hv.setNeedsLayout_(); hv.layoutIfNeeded_(); });
-          safe("kbBring", function () { kw.bringSubviewToFront_(hv); });
-          safe("kbFrameAfter", function () { afterFr = hv.frame(); });
-        });
-      }
-      win.keyboardViews.push(hv);
-      log("[魅族小窗] 键盘层 " + desc.slice(0, 70) + " => " + String(afterFr));
-    } else {
-      safe("layerHostFrame2", function (hh) {
-        return function () { hh.setTransform_([1, 0, 0, 1, 0, 0]); hh.setFrame_([0, 0, sw, sh]); };
-      }(hv));
-      win.contentHost.addSubview_(hv);
-    }
-  }
+  pview.setHidden_(false);
+  win.box.addSubview_(pview);
+  if (win.miniOverlay) safe("rebuildOverlay", function () { win.box.bringSubviewToFront_(win.miniOverlay); });
+  win.presenter = presenter;
+  win.pview = pview;
   layoutContent(win, win.frame[2], win.frame[3]);
-  orderOverlays();
-  log("[魅族小窗] 场景图层 " + layers.length + " 个 [" + classLog.join(" | ") + "]" + (win.keyboardViews.length ? "（含键盘层）" : ""));
+  return true;
 }
 function sceneSize(scene) {
   var sz = null;
@@ -799,15 +672,15 @@ function placeMiniAtSide(win) {
   return computeMiniFrame(win);
 }
 function layoutContent(win, boxW, boxH) {
-  if (!win || !win.contentHost) return;
+  if (!win || !win.pview) return;
   var sw = win.sceneSize[0], sh = win.sceneSize[1];
   if (!(sw > 0 && sh > 0 && boxW > 0 && boxH > 0)) return;
   safe("layoutContent", function () {
     var scale = Math.min(boxW / sw, boxH / sh);
-    win.contentHost.setTransform_([1, 0, 0, 1, 0, 0]);
-    win.contentHost.setBounds_([0, 0, sw, sh]);
-    win.contentHost.setCenter_([boxW / 2, boxH / 2]);
-    win.contentHost.setTransform_([scale, 0, 0, scale, 0, 0]);
+    win.pview.setTransform_([1, 0, 0, 1, 0, 0]);
+    win.pview.setBounds_([0, 0, sw, sh]);
+    win.pview.setCenter_([boxW / 2, boxH / 2]);
+    win.pview.setTransform_([scale, 0, 0, scale, 0, 0]);
   });
 }
 function applyFrame(win, f, mode, final) {
@@ -1106,8 +979,8 @@ function setMode(win, mode, animate, done, fromRect) {
   if (oldMode === "docked") {
     if (win.earView) setHidden(win.earView, true);
     setSceneForeground(win.scene, true);
-    win.layerSig = "";
-    rebuildWinLayers(win);
+    if (win.presenter) safe("restoreAct", function () { win.presenter.activate(); });
+    if (win.pview) safe("restorePView", function () { win.pview.setHidden_(false); });
     safe("boxShow", function () { win.box.setHidden_(false); });
   }
   if (mode === "mini") {
@@ -1163,6 +1036,37 @@ function setSceneForeground(scene, value) {
     if (value && settings.respondsToSelector_("setDeactivationReasons:")) settings.setDeactivationReasons_(0);
     scene.updateSettings_withTransitionContext_(settings, null);
   });
+}
+function lockKeyboardForScene(scene) {
+  if (!scene) return null;
+  var lock = null;
+  safe("lockKeyboard", function () {
+    var app = C("UIApplication").sharedApplication();
+    if (!app.respondsToSelector_("keyboardFocusController")) return;
+    var focus = app.keyboardFocusController();
+    var targetCls = C("SBKeyboardFocusTarget");
+    var reasonCls = C("SBKeyboardFocusLockReason");
+    if (!focus || !targetCls || !reasonCls) { noteErr("lockKeyboardCls", "missing class"); return; }
+    var target = targetCls.call("targetForFBScene:", scene);
+    if (!target) return;
+    if (!focus.call("respondsToSelector:", "deferFromSBWindowScene:toTarget:lockReason:")) { noteErr("lockKeyboardSel", "missing selector"); return; }
+    var hostSc = hostScene();
+    var reason = reasonCls.transientOverlayOwningKeyboard();
+    if (!hostSc || !reason) return;
+    lock = focus.call("deferFromSBWindowScene:toTarget:lockReason:", hostSc, target, reason);
+    if (lock) whenGone(lock, "invalidate", 0);
+  });
+  return lock;
+}
+function ensureKeyboardLock(win) {
+  if (!win || !win.scene || win.keyboardLock) return;
+  if ((win.lockTries || 0) > 12) return;
+  win.lockTries = (win.lockTries || 0) + 1;
+  var lock = lockKeyboardForScene(win.scene);
+  if (lock) {
+    win.keyboardLock = lock;
+    log("[魅族小窗] 键盘焦点已锁定 " + appDisplayName(win.bundle));
+  }
 }
 function launchAppFull(bundle) {
   var ok = false;
@@ -1242,21 +1146,39 @@ function createWin(bundle, scene, initialMode, origin) {
     var winId = nextWinId++;
     var forward = safe("isFG", function () { return !scene.settings().isForeground(); }, true);
     if (forward) setSceneForeground(scene, true);
-    var contentHost = createLayerHost(scene, sz);
-    if (!contentHost) {
+    var presenter = safe("createPresenter", function () {
+      return scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + winId);
+    }, null);
+    if (!presenter) {
       if (forward) setSceneForeground(scene, false);
-      log("[魅族小窗] 无法创建图层宿主: " + bundle);
+      log("[魅族小窗] 无法创建 presenter: " + bundle);
       removeView(box);
       return;
     }
-    box.addSubview_(contentHost);
+    safe("presenterActivate", function () { presenter.activate(); });
+    var pview = safe("presentationView", function () { return presenter.presentationView(); }, null);
+    if (!pview) {
+      safe("presenterFail", function () { presenter.deactivate(); presenter.invalidate(); });
+      if (forward) setSceneForeground(scene, false);
+      log("[魅族小窗] 无法取得 presentationView: " + bundle);
+      removeView(box);
+      return;
+    }
+    safe("presentContext", function () {
+      if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
+      var ctx = presenter.presentationContext().mutableCopy();
+      if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
+      if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
+      pview.setCurrentPresentationContext_(ctx);
+    });
+    box.addSubview_(pview);
     var win = {
       id: winId, bundle: bundle, scene: scene, sceneSize: sz, aspect: sz[1] / sz[0],
-      box: box, contentHost: contentHost, keyboardViews: [], layerSig: "", forward: forward,
+      box: box, pview: pview, presenter: presenter, forward: forward,
       miniOverlay: null, mode: initialMode || "normal", frame: [0, 0, 0, 0], miniPos: null,
       miniSide: "right", sizeKey: null, earView: null, earIcon: null, earArrow: null, earRect: null,
       dockSide: null, appliedRadius: null, miniHidden: null, miniBar: null, chromeViews: null, _chromeShow: null,
-      chromeToken: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
+      chromeToken: 0, presenterSeq: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
     };
     // 迷你窗触控层：盖住缩略画面，接管单击 / 拖动 / 长按
     var ov = uiView([0, 0, sz[0], sz[1]], null, 0);
@@ -1275,11 +1197,9 @@ function createWin(bundle, scene, initialMode, origin) {
     }
     holder.addSubview_(box);
     windows.push(win);
-    rebuildWinLayers(win);
-    after(0.30, function () {
-      if (windows.indexOf(win) < 0) return;
-      win.layerSig = "";
-      rebuildWinLayers(win);
+    ensureKeyboardLock(win);
+    after(0.6, function () {
+      if (windows.indexOf(win) >= 0) ensureKeyboardLock(win);
     });
     var finalFrame = (win.mode === "mini") ? placeMiniAtSide(win) : computeNormalFrame(win);
     var startFrame;
@@ -1311,12 +1231,14 @@ function closeWin(win) {
   stopAnim(win);
   removeChrome(win);
   if (win.earView) { removeView(win.earView); win.earView = null; }
-  if (win.keyboardViews) {
-    for (var k = 0; k < win.keyboardViews.length; k++) removeView(win.keyboardViews[k]);
-    win.keyboardViews = [];
-    hideKeyboardWindowIfEmpty();
-  }
   if (win.box) removeView(win.box);
+  if (win.presenter) {
+    safe("presenterStop", function () { win.presenter.deactivate(); win.presenter.invalidate(); });
+  }
+  if (win.keyboardLock) {
+    safe("unlockKeyboard", function () { win.keyboardLock.invalidate(); });
+    win.keyboardLock = null;
+  }
   if (win.forward && win.scene) setSceneForeground(win.scene, false);
   windows = windows.filter(function (x) { return x !== win; });
   if (menuState && menuState.win === win) hideMenu();
@@ -1962,93 +1884,6 @@ function parseGesture(name, g) {
 }
 function onGestureReal(name, g) { parseGesture(name, g); }
 
-var inputPresenterRef = null;
-var inputSceneRef = null;
-function showInputPresentationView(pv) {
-  if (!pv) return false;
-  var kw = ensureKeyboardWindow();
-  if (!kw) return false;
-  var ok = false;
-  safe("inputHostPv", function () {
-    var sc = screenRect();
-    kw.setHidden_(false);
-    pv.setHidden_(false);
-    pv.setTransform_([1, 0, 0, 1, 0, 0]);
-    pv.setBounds_([0, 0, sc[2], sc[3]]);
-    pv.setCenter_([sc[2] / 2, sc[3] / 2]);
-    pv.setFrame_([0, 0, sc[2], sc[3]]);
-    kw.addSubview_(pv);
-    kw.bringSubviewToFront_(pv);
-    ok = true;
-  });
-  return ok;
-}
-function handleInputArg(o, tag, info) {
-  if (!o) return;
-  var desc = "";
-  safe("inputArgDesc", function () { desc = String(o); });
-  info.push(tag + "=" + desc.slice(0, 110));
-  var pv = null;
-  safe("inputArgPv", function () {
-    if (o.respondsToSelector_ && o.respondsToSelector_("presentationView")) pv = o.presentationView();
-  });
-  if (pv) {
-    info.push(tag + ".pv=" + String(pv).slice(0, 60));
-    showInputPresentationView(pv);
-    return;
-  }
-  safe("inputArgScene", function () {
-    if (!(o.respondsToSelector_ && o.respondsToSelector_("uiPresentationManager"))) return;
-    var pm = o.uiPresentationManager();
-    if (!pm) return;
-    var p = null;
-    safe("inputMakeP", function () {
-      p = pm.call("createPresenterWithIdentifier:priority:", "meizu.input." + Date.now(), 0);
-    });
-    if (!p) safe("inputMakeP2", function () {
-      p = pm.call("createPresenterWithIdentifier:", "meizu.input." + Date.now());
-    });
-    if (!p) return;
-    safe("inputActP", function () { p.activate(); });
-    var v = null;
-    safe("inputScPv", function () { v = p.presentationView(); });
-    info.push(tag + ".scenePv=" + String(v).slice(0, 60));
-    if (v) {
-      inputPresenterRef = p;
-      inputSceneRef = o;
-      showInputPresentationView(v);
-    }
-  });
-  safe("inputArgView", function () {
-    if (!(o.respondsToSelector_ && o.respondsToSelector_("view"))) return;
-    var v = o.view();
-    if (!v) return;
-    info.push(tag + ".view=" + String(v).slice(0, 50));
-    var w = null;
-    safe("inputArgVWin", function () { w = v.window(); });
-    if (w) {
-      safe("inputArgVWinLvl", function () { w.setWindowLevel_(3500); });
-      info.push(tag + ".viewWin=" + String(w).slice(0, 50));
-    }
-  });
-  safe("inputArgWindow", function () {
-    if (!(o.respondsToSelector_ && o.respondsToSelector_("window"))) return;
-    var w = o.window();
-    if (!w) return;
-    safe("inputArgWinLvl", function () { w.setWindowLevel_(3500); });
-    info.push(tag + ".win=" + String(w).slice(0, 50));
-  });
-}
-hook("SBInputUISceneController", "scenePresenter:didPresentScene:", function (self, orig, a, b) {
-  try { orig(a, b); } catch (e) {}
-  try {
-    var info = [];
-    handleInputArg(a, "a", info);
-    handleInputArg(b, "b", info);
-    log("[魅族小窗] 输入法场景 " + info.join(" | "));
-  } catch (e) { log("[魅族小窗] 输入法 hook err: " + e); }
-});
-
 hook(GESTURE_TARGET, GESTURE_ACTION, function (self, orig, recognizer) {
   var name = "";
   try { name = String(recognizer.name()); } catch (e) {}
@@ -2186,25 +2021,7 @@ function tick() {
   tickCount++;
   for (var wi = 0; wi < windows.length; wi++) {
     if (tickCount % 2 === 0 && windows[wi].scene) setSceneForeground(windows[wi].scene, true);
-    rebuildWinLayers(windows[wi]);
-    var kvs = windows[wi].keyboardViews;
-    if (kvs && kvs.length && keyboardWindow) {
-      safe("kbTickShow", function () { keyboardWindow.setHidden_(false); });
-      for (var kvi = 0; kvi < kvs.length; kvi++) {
-        safe("kbTickLayout", function (kv) {
-          return function () {
-            var sc = screenRect();
-            kv.setHidden_(false);
-            kv.setTransform_([1, 0, 0, 1, 0, 0]);
-            kv.setBounds_([0, 0, sc[2], sc[3]]);
-            kv.setCenter_([sc[2] / 2, sc[3] / 2]);
-            kv.setFrame_([0, 0, sc[2], sc[3]]);
-            kv.setNeedsLayout_();
-            kv.layoutIfNeeded_();
-          };
-        }(kvs[kvi]));
-      }
-    }
+    ensureKeyboardLock(windows[wi]);
   }
   checkDbg();
 }

@@ -84,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.5.0**：渲染回到 `UIScenePresentationManager` presentationView（实时内容 + appearanceStyle 2）；打开小窗时用 `SBKeyboardFocusController deferFromSBWindowScene:toTarget:lockReason:`（`SBKeyboardFocusTarget targetForFBScene:` + `SBKeyboardFocusLockReason.transientOverlayOwningKeyboard`）把键盘焦点锁到小窗 App，关闭时释放；系统键盘作为独立键盘窗口正常显示，不再手工搬键盘图层。
 - **2.4.7**：输入法场景 hook 增强：尝试把参数当作 presenter / FBScene / view / window 四种情况接管并提级到 3500，日志输出参数详情。
 - **2.4.6**：新增 hook `SBInputUISceneController scenePresenter:didPresentScene:`，输入法场景呈现时把对应 presenter/window 提到 windowLevel 3500 并取消隐藏。
 - **2.4.5**：键盘层改用 `bounds` + `center` + `frame` 三管齐下设置全屏并每 tick 维持。
