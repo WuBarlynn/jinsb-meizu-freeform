@@ -707,6 +707,8 @@ function rebuildWinLayers(win) {
           hv.setHidden_(false);
           hv.setUserInteractionEnabled_(true);
           hv.setTransform_([1, 0, 0, 1, 0, 0]);
+          hv.setBounds_([0, 0, sc2[2], sc2[3]]);
+          hv.setCenter_([sc2[2] / 2, sc2[3] / 2]);
           hv.setFrame_([0, 0, sc2[2], sc2[3]]);
           safe("kbLayout", function () { hv.setNeedsLayout_(); hv.layoutIfNeeded_(); });
           safe("kbBring", function () { kw.bringSubviewToFront_(hv); });
@@ -2106,6 +2108,9 @@ function tick() {
           return function () {
             var sc = screenRect();
             kv.setHidden_(false);
+            kv.setTransform_([1, 0, 0, 1, 0, 0]);
+            kv.setBounds_([0, 0, sc[2], sc[3]]);
+            kv.setCenter_([sc[2] / 2, sc[3] / 2]);
             kv.setFrame_([0, 0, sc[2], sc[3]]);
             kv.setNeedsLayout_();
             kv.layoutIfNeeded_();
