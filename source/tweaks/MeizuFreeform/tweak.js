@@ -463,12 +463,10 @@ function layoutCornerHits() {
   if (!holder || !cornerHits.length) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
   var z = 84;
-  var top = isLandscape();
   for (var i = 0; i < cornerHits.length; i++) {
     var hitObj = cornerHits[i];
     var fx = hitObj.side === "L" ? 0 : w - z;
-    var fy = top ? 0 : h - z;
-    setFrameSafe(hitObj.view, [fx, fy, z, z]);
+    setFrameSafe(hitObj.view, [fx, 0, z, z]);
   }
 }
 function refreshCornerVisibility() {
@@ -1280,9 +1278,9 @@ function showFan(side) {
   var overlay = uiView([0, 0, w, h], black(0.16), 0);
   if (!overlay) return;
   safe("fanUI", function () { overlay.setUserInteractionEnabled_(false); });
-  var top = isLandscape();
+  var top = true;
   var pivotX = side === "left" ? 18 : w - 18;
-  var pivotY = top ? 18 : h - 18;
+  var pivotY = 18;
   var R = Math.min(220, Math.max(140, Math.min(w, h) * 0.55));
   var angTop = 88, angBottom = 10;
   var cells = [];
