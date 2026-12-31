@@ -128,6 +128,17 @@ function isHomeScreen() {
   });
   return r;
 }
+function isLockScreen() {
+  var locked = false;
+  safe("lockScreen", function () {
+    var L = C("SBLockScreenManager");
+    var m = L ? L.sharedInstance() : null;
+    if (!m) return;
+    if (m.respondsToSelector_("isUILocked")) locked = !!m.isUILocked();
+    else if (m.respondsToSelector_("isLockScreenActive")) locked = !!m.isLockScreenActive();
+  });
+  return locked;
+}
 function hostScene() {
   return safe("hostScene", function () {
     var app = appObj();
@@ -535,7 +546,8 @@ function refreshCornerVisibility() {
   }
   ensureSideBar();
   if (sideBar) {
-    var showSide = active && switchOn && !!P("enabled", true) && !home && !!P("appSideBar", true);
+    var locked = isLockScreen();
+    var showSide = active && switchOn && !!P("enabled", true) && !home && !locked && !!P("appSideBar", true);
     setHidden(sideBar, !showSide);
     if (showSide) {
       var sc = screenRect();

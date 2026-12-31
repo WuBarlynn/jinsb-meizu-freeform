@@ -84,6 +84,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.3.3**：锁屏界面隐藏侧边细竖条（`SBLockScreenManager isUILocked` 检测）。
 - **2.3.2**：扇形默认应用再去掉抖音：微信/QQ/得力e+/滴滴/小红书。
 - **2.3.1**：扇形默认应用去掉网易云，顺序调整为微信/QQ/抖音/得力e+（`com.delicloud.app.smartoffice`）/滴滴/小红书。
 - **2.3.0**：设置项补齐：`cornerInApps` 开关、`appSideBar` 开关、`sideBarSide` 左右位置、`sideBarY` 高度滑块、`maxWindows` 小窗数滑块；设置改动即时生效，侧边条自动左右镜像。
