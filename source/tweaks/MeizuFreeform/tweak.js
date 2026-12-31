@@ -13,6 +13,7 @@ var holder = null;
 var outsideView = null;
 var sideBar = null;
 var sideBarKey = "";
+var keyboardWindow = null;
 
 var windows = [];
 var cornerHits = [];
@@ -210,6 +211,14 @@ function applyOrientation(force) {
       holder.setTransform_(orientationMatrix(o));
     });
     if (outsideView) setFrameSafe(outsideView, [0, 0, sr[2], sr[3]]);
+    if (keyboardWindow) {
+      safe("orientKbWin", function () {
+        keyboardWindow.setTransform_([1, 0, 0, 1, 0, 0]);
+        keyboardWindow.setBounds_([0, 0, sr[2], sr[3]]);
+        keyboardWindow.setCenter_([hb[0] + hb[2] / 2, hb[1] + hb[3] / 2]);
+        keyboardWindow.setTransform_(orientationMatrix(o));
+      });
+    }
     layoutCornerHits();
   }
   hideFan();
@@ -592,6 +601,38 @@ function createLayerHost(scene, sz) {
   safe("layerHostFrame", function () { c.setFrame_([0, 0, sz[0], sz[1]]); });
   return c;
 }
+function ensureKeyboardWindow() {
+  if (keyboardWindow) return keyboardWindow;
+  var TW = C("SBFTouchPassThroughWindow");
+  var scene = hostScene();
+  if (!TW || !scene) return null;
+  var sc = screenRect(), hb = hostBounds();
+  var w = safe("makeKbWin", function () {
+    return TW.alloc().initWithWindowScene_role_debugName_(scene, null, "MeizuKb");
+  }, null);
+  if (!w) return null;
+  safe("kbWinSetup", function () {
+    w.setWindowLevel_(3002);
+    w.setBackgroundColor_(clearColor());
+    w.setTransform_([1, 0, 0, 1, 0, 0]);
+    w.setBounds_([0, 0, sc[2], sc[3]]);
+    w.setCenter_([hb[0] + hb[2] / 2, hb[1] + hb[3] / 2]);
+    w.setTransform_(orientationMatrix(currentOrient));
+    w.setHidden_(true);
+    whenGone(w, "setHidden:", 1);
+  });
+  keyboardWindow = w;
+  return keyboardWindow;
+}
+function hideKeyboardWindowIfEmpty() {
+  if (!keyboardWindow) return;
+  var has = false;
+  safe("kbWinCount", function () {
+    var ss = toArray(keyboardWindow.subviews());
+    has = ss.length > 0;
+  });
+  if (!has) safe("kbWinHide", function () { keyboardWindow.setHidden_(true); });
+}
 function rebuildWinLayers(win) {
   if (!win || !win.contentHost || !win.scene) return;
   var layers = [];
@@ -615,6 +656,7 @@ function rebuildWinLayers(win) {
   win.layerSig = sig;
   if (win.keyboardViews) {
     for (var k = 0; k < win.keyboardViews.length; k++) removeView(win.keyboardViews[k]);
+    hideKeyboardWindowIfEmpty();
   }
   win.keyboardViews = [];
   var oldSubs = toArray(win.contentHost.subviews());
@@ -655,7 +697,15 @@ function rebuildWinLayers(win) {
           }
         };
       }(hv));
-      holder.addSubview_(hv);
+      var kw = ensureKeyboardWindow();
+      if (kw) {
+        safe("kbWinAdd", function () {
+          var sc2 = screenRect();
+          hv.setFrame_([0, 0, sc2[2], sc2[3]]);
+          kw.addSubview_(hv);
+          kw.setHidden_(false);
+        });
+      }
       win.keyboardViews.push(hv);
       log("[魅族小窗] 键盘层 " + desc.slice(0, 90));
     } else {
@@ -1255,6 +1305,7 @@ function closeWin(win) {
   if (win.keyboardViews) {
     for (var k = 0; k < win.keyboardViews.length; k++) removeView(win.keyboardViews[k]);
     win.keyboardViews = [];
+    hideKeyboardWindowIfEmpty();
   }
   if (win.box) removeView(win.box);
   if (win.forward && win.scene) setSceneForeground(win.scene, false);
