@@ -164,10 +164,11 @@ function screenForOrientation(o, hb) {
 }
 function orientationMatrix(o) {
   if (o === 2) return [-1, 0, 0, -1, 0, 0];
-  if (o === 3) return [0, -1, 1, 0, 0, 0];
-  if (o === 4) return [0, 1, -1, 0, 0, 0];
+  if (o === 3) return [0, 1, -1, 0, 0, 0];
+  if (o === 4) return [0, -1, 1, 0, 0, 0];
   return [1, 0, 0, 1, 0, 0];
 }
+function isLandscape() { return currentOrient === 3 || currentOrient === 4; }
 function screenRect() { return currentScreen; }
 
 function applyOrientation(force) {
@@ -462,10 +463,12 @@ function layoutCornerHits() {
   if (!holder || !cornerHits.length) return;
   var sc = screenRect(), w = sc[2], h = sc[3];
   var z = 84;
+  var top = isLandscape();
   for (var i = 0; i < cornerHits.length; i++) {
     var hitObj = cornerHits[i];
     var fx = hitObj.side === "L" ? 0 : w - z;
-    setFrameSafe(hitObj.view, [fx, h - z, z, z]);
+    var fy = top ? 0 : h - z;
+    setFrameSafe(hitObj.view, [fx, fy, z, z]);
   }
 }
 function refreshCornerVisibility() {
@@ -492,6 +495,34 @@ function orderOverlays() {
 }
 
 // ---------------- 窗口几何 / 动画 ----------------
+function rebuildPresentation(win) {
+  if (!win || !win.box || !win.scene) return false;
+  var oldP = win.presenter, oldV = win.pview;
+  safe("rebuildStop", function () { if (oldP) { oldP.deactivate(); oldP.invalidate(); } });
+  if (oldV) removeView(oldV);
+  setSceneForeground(win.scene, true);
+  var presenter = safe("rebuildPresenter", function () {
+    return win.scene.uiPresentationManager().call("createPresenterWithIdentifier:", "com.wubarlynn.meizu." + win.id + "." + (++win.presenterSeq));
+  }, null);
+  if (!presenter) return false;
+  safe("rebuildActivate", function () { presenter.activate(); });
+  var pview = safe("rebuildPView", function () { return presenter.presentationView(); }, null);
+  if (!pview) { safe("rebuildFail", function () { presenter.deactivate(); presenter.invalidate(); }); return false; }
+  safe("rebuildCtx", function () {
+    if (!pview.respondsToSelector_("setCurrentPresentationContext:")) return;
+    var ctx = presenter.presentationContext().mutableCopy();
+    if (ctx.respondsToSelector_("setAppearanceStyle:")) ctx.setAppearanceStyle_(2);
+    if (ctx.respondsToSelector_("setBackgroundColorWhileNotHosting:")) ctx.setBackgroundColorWhileNotHosting_(clearColor());
+    pview.setCurrentPresentationContext_(ctx);
+  });
+  pview.setHidden_(false);
+  win.box.addSubview_(pview);
+  if (win.miniOverlay) safe("rebuildOverlay", function () { win.box.bringSubviewToFront_(win.miniOverlay); });
+  win.presenter = presenter;
+  win.pview = pview;
+  layoutContent(win, win.frame[2], win.frame[3]);
+  return true;
+}
 function sceneSize(scene) {
   var sz = null;
   safe("sceneSize", function () {
@@ -799,10 +830,10 @@ function showEar(win) {
 // ---------------- 外部遮罩 / 模式切换 ----------------
 function updateOutside() {
   if (!outsideView) return;
-  var anyOpen = false;
-  for (var i = 0; i < windows.length; i++) if (windows[i].mode !== "docked") anyOpen = true;
+  var anyNormal = false;
+  for (var i = 0; i < windows.length; i++) if (windows[i].mode === "normal") anyNormal = true;
   var pref = String(P("outsideTap", "单击关闭"));
-  var show = active && anyOpen && pref !== "不关闭";
+  var show = active && anyNormal && pref !== "不关闭";
   setHidden(outsideView, !show);
   if (show) orderOverlays();
 }
@@ -843,6 +874,7 @@ function setMode(win, mode, animate, done, fromRect) {
   }
   if (oldMode === "docked") {
     if (win.earView) setHidden(win.earView, true);
+    rebuildPresentation(win);
     safe("boxShow", function () { win.box.setHidden_(false); });
   }
   if (mode === "mini") {
@@ -995,7 +1027,7 @@ function createWin(bundle, scene, initialMode, origin) {
       miniOverlay: null, mode: initialMode || "normal", frame: [0, 0, 0, 0], miniPos: null,
       miniSide: "right", sizeKey: null, earView: null, earIcon: null, earArrow: null, earRect: null,
       dockSide: null, appliedRadius: null, miniHidden: null, miniBar: null, chromeViews: null, _chromeShow: null,
-      chromeToken: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
+      chromeToken: 0, presenterSeq: 0, lastTapAt: 0, justLongPressedAt: 0, handlePan: null, miniDrag: null, longPressed: false, earSwipe: false
     };
     // 迷你窗触控层：盖住缩略画面，接管单击 / 拖动 / 长按
     var ov = uiView([0, 0, sz[0], sz[1]], null, 0);
@@ -1248,18 +1280,20 @@ function showFan(side) {
   var overlay = uiView([0, 0, w, h], black(0.16), 0);
   if (!overlay) return;
   safe("fanUI", function () { overlay.setUserInteractionEnabled_(false); });
+  var top = isLandscape();
   var pivotX = side === "left" ? 18 : w - 18;
-  var pivotY = h - 18;
+  var pivotY = top ? 18 : h - 18;
   var R = Math.min(220, Math.max(140, Math.min(w, h) * 0.55));
   var angTop = 88, angBottom = 10;
   var cells = [];
-  var label = uiLabel([side === "left" ? 16 : w - 196, h - 258, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
+  var labelY = top ? 18 : h - 258;
+  var label = uiLabel([side === "left" ? 16 : w - 196, labelY, 180, 22], "", 14, white(0.95), side === "left" ? 0 : 2);
   if (label) overlay.addSubview_(label);
   for (var i = 0; i < n; i++) {
     var ang = n <= 1 ? 50 : angTop - (i * (angTop - angBottom) / (n - 1));
     var rad = ang * Math.PI / 180;
     var cxp = pivotX + (side === "left" ? 1 : -1) * R * Math.cos(rad);
-    var cyp = pivotY - R * Math.sin(rad);
+    var cyp = pivotY + (top ? 1 : -1) * R * Math.sin(rad);
     var sz = 50;
     var tile;
     if (items[i].more) {
@@ -1283,7 +1317,7 @@ function showFan(side) {
   holder.addSubview_(overlay);
   bringFront(overlay);
   orderOverlays();
-  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label };
+  fanState = { overlay: overlay, side: side, items: items, cells: cells, selected: -1, pivot: [pivotX, pivotY], label: label, top: top };
   for (var j = 0; j < cells.length; j++) {
     var v = cells[j].view;
     safe("fanPop", function (vv) { return function () { vv.setAlpha_(1); popIn(vv, 0.2); }; }(v));
@@ -1299,7 +1333,7 @@ function updateFanSelection(px, py, g) {
   if (!fanState) return;
   var st = fanState;
   var dx = (st.side === "left" ? px - st.pivot[0] : st.pivot[0] - px);
-  var dy = st.pivot[1] - py;
+  var dy = st.top ? (py - st.pivot[1]) : (st.pivot[1] - py);
   var dist = Math.sqrt(dx * dx + dy * dy);
   var idx = -1;
   if (dist > 26) {
@@ -1657,6 +1691,12 @@ function runDebug(cmd) {
   else if (act === "full" && windows.length) { openAppFull(windows[windows.length - 1]); }
   else if (act === "close" && windows.length) { closeWin(windows[windows.length - 1]); }
   else if (act === "closeall") { closeAllWins(); }
+  else if (act === "dock" && windows.length) {
+    var dw = windows[windows.length - 1];
+    dw.dockSide = (dw.frame[0] + dw.frame[2] / 2 < currentScreen[2] / 2) ? "left" : "right";
+    dw.miniPos = [dw.frame[0], dw.frame[1]];
+    setMode(dw, "docked", false);
+  }
   else if (act === "menu" && windows.length) { showWinMenu(windows[windows.length - 1]); }
   else if (act === "fan") { showFan(parts[1] || "right"); }
   else if (act === "more") { openMorePanel(); }

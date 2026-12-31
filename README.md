@@ -78,6 +78,7 @@ repo.json packages/ icons/ icon.png # GitHub Pages 实际下发的文件
 
 ## 更新记录
 
+- **2.1.2**：修正横屏方向（此前上下颠倒）；横屏触发角改到左上 / 右上，扇形向下展开（左上角向右侧/下方展开）；迷你窗 / 贴边状态下不再用全屏遮罩拦截背景 App，可直接操作后面的软件；从贴边耳朵恢复时重建 presenter 防止黑屏；普通窗仍保留点外关闭。
 - **2.1.1**：修复宿主窗口坐标系（横屏 / 竖屏按 `activeInterfaceOrientation` 旋转，解决迷你窗全黑 / 全屏被截断 / 扇形图标异常大）；小窗画面等比缩放；普通↔迷你改原生 `CASpringAnimation` 弹簧过渡；普通窗下方横条重新居中；迷你窗新增顶部拖动横条，点击迷你窗本体弹簧恢复正常窗；扇形容错热区扩大为 84×84；全屏改为关闭小窗并直接启动真实 App。
 - **2.0.0**：换掉 MWWindowView 引擎 → SpringBoard `UIScenePresentationManager` 的 presenter 实时呈现；手势改用原生 `UIGestureRecognizer`（`SBCaptureHardwareButton` target-action 分发），不再 hook 触摸事件；过渡动画改用原生 `UIView beginAnimations`；普通窗手柄移到窗口下方，不再占应用内容；迷你窗加 ×；全屏顶部加「还原 / 迷你 / 关闭」；移除 MilkyWay 依赖。
 - **1.0.2**：更多列表只取 `LSApplicationWorkspace` 的 User 应用（约 218 个）。
