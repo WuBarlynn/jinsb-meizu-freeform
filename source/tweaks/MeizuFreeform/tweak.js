@@ -479,18 +479,23 @@ function layoutCornerHits() {
     setFrameSafe(hitObj.view, [fx, h - z, z, z]);
   }
 }
+function sideBarTopY() {
+  var h = screenRect()[3];
+  var y = Math.round(h * 0.78 - 48);
+  return clamp(y, 54, Math.max(54, h - 160));
+}
 function ensureSideBar() {
   if (!holder || sideBar) return;
-  var v = uiView([0, 0, 34, 108], null, 0);
+  var v = uiView([0, 0, 24, 96], null, 0);
   if (!v) return;
   safe("sideBarUI", function () {
     v.setBackgroundColor_(clearColor());
     v.setUserInteractionEnabled_(true);
   });
-  var cap = uiView([16, 16, 12, 76], rgb(0.06, 0.06, 0.08, 0.62), 6);
+  var cap = uiView([12, 12, 6, 72], rgb(0.06, 0.06, 0.08, 0.62), 3);
   if (cap) {
     safe("sideBarCap", function () { cap.setUserInteractionEnabled_(false); });
-    var bar = uiView([19.5, 34, 5, 40], white(0.92), 2.5);
+    var bar = uiView([2, 19, 2, 34], white(0.95), 1);
     if (bar) {
       safe("sideBarBar", function () { bar.setUserInteractionEnabled_(false); });
       cap.addSubview_(bar);
@@ -505,10 +510,8 @@ function ensureSideBar() {
 }
 function layoutSideBar() {
   if (!holder || !sideBar) return;
-  var sc = screenRect(), w = sc[2], h = sc[3];
-  var y = Math.round(h * 0.62 - 54);
-  y = clamp(y, 54, Math.max(54, h - 170));
-  setFrameSafe(sideBar, [w - 34, y, 34, 108]);
+  var sc = screenRect(), w = sc[2];
+  setFrameSafe(sideBar, [w - 24, sideBarTopY(), 24, 96]);
 }
 function refreshCornerVisibility() {
   var home = isHomeScreen();
@@ -1503,10 +1506,7 @@ function sidebarGesture(kind, g) {
   if (kind === "tap") {
     if (state !== 3) return;
     if (fanState) { hideFan(); return; }
-    var sc = screenRect(), h = sc[3];
-    var y = Math.round(h * 0.62 - 54);
-    y = clamp(y, 54, Math.max(54, h - 170));
-    showFan("right", y + 54, "side");
+    showFan("right", sideBarTopY() + 48, "side");
     return;
   }
   if (state === 1) {
